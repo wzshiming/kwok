@@ -85,6 +85,11 @@ ClusterExec has an additional `selector` field for specifying the target pods to
 
 The `execs` field of ClusterExec has the same semantic with the one in Exec.
 
+{{< hint "warning" >}}
+There is no real container behind a fake pod, so the command of a `local` exec is executed where `kwok` is running.
+The server of `kwok` does not authenticate requests, do not expose its port to untrusted networks.
+{{< /hint >}}
+
 ## Examples
 
 <img width="700px" src="/img/demo/exec.svg">

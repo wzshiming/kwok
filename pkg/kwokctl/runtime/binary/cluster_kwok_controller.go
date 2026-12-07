@@ -55,7 +55,7 @@ func (c *Cluster) addKwokController(ctx context.Context, env *env) (err error) {
 		Workdir:                  env.workdir,
 		Binary:                   kwokControllerPath,
 		Version:                  kwokControllerVersion,
-		BindAddress:              conf.BindAddress,
+		BindAddress:              utilsnet.LocalAddress,
 		Port:                     conf.KwokControllerPort,
 		ConfigPath:               env.kwokConfigPath,
 		KubeconfigPath:           env.inClusterKubeconfigPath,
