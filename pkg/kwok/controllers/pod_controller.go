@@ -42,7 +42,6 @@ import (
 	"sigs.k8s.io/kwok/pkg/utils/informer"
 	"sigs.k8s.io/kwok/pkg/utils/lifecycle"
 	utilsmaps "sigs.k8s.io/kwok/pkg/utils/maps"
-	utilsnet "sigs.k8s.io/kwok/pkg/utils/net"
 	"sigs.k8s.io/kwok/pkg/utils/queue"
 	utilsslices "sigs.k8s.io/kwok/pkg/utils/slices"
 	"sigs.k8s.io/kwok/pkg/utils/wait"
@@ -554,125 +553,100 @@ func (c *PodController) ipPool(cidr string) (*ipPool, error) {
 	if ok {
 		return pool, nil
 	}
-	ipnet, err := utilsnet.ParseCIDR(cidr)
+	prefix, err := parseIPPoolPrefix(cidr)
 	if err != nil {
 		return nil, err
 	}
 
-	pool = newIPPool(ipnet)
-	c.ipPools.Store(cidr, pool)
+	// Use LoadOrStore so that concurrent callers share the same pool.
+	pool, _ = c.ipPools.LoadOrStore(cidr, newIPPool(prefix))
 	return pool, nil
+}
+
+// nodePodCIDRs returns the pod CIDRs of the given node.
+// The second return value is false if the node is not managed or not found.
+func (c *PodController) nodePodCIDRs(nodeName string) ([]string, bool) {
+	if c.nodeCacheGetter == nil {
+		return nil, false
+	}
+
+	_, has := c.nodeGetFunc(nodeName)
+	if !has {
+		return nil, false
+	}
+
+	node, ok := c.nodeCacheGetter.Get(nodeName)
+	if !ok {
+		return nil, false
+	}
+
+	if len(node.Spec.PodCIDRs) != 0 {
+		return node.Spec.PodCIDRs, true
+	}
+	if node.Spec.PodCIDR != "" {
+		return []string{node.Spec.PodCIDR}, true
+	}
+	return []string{c.defaultCIDR}, true
+}
+
+// podIPs returns the IPs in the pod status.
+func podIPs(pod *corev1.Pod) []string {
+	if len(pod.Status.PodIPs) != 0 {
+		ips := make([]string, 0, len(pod.Status.PodIPs))
+		for _, podIP := range pod.Status.PodIPs {
+			ips = append(ips, podIP.IP)
+		}
+		return ips
+	}
+	if pod.Status.PodIP != "" {
+		return []string{pod.Status.PodIP}
+	}
+	return nil
+}
+
+// rangePodIPPools calls fn for each IP of the pod with the ip pool it belongs to.
+func (c *PodController) rangePodIPPools(ctx context.Context, pod *corev1.Pod, fn func(pool *ipPool, ip string)) {
+	// Skip host network
+	if pod.Spec.HostNetwork {
+		return
+	}
+
+	ips := podIPs(pod)
+	if len(ips) == 0 {
+		return
+	}
+
+	cidrs, ok := c.nodePodCIDRs(pod.Spec.NodeName)
+	if !ok {
+		return
+	}
+
+	for i, ip := range ips {
+		if i >= len(cidrs) {
+			break
+		}
+		pool, err := c.ipPool(cidrs[i])
+		if err != nil {
+			logger := log.FromContext(ctx)
+			logger.Error("Failed to get ip pool",
+				"err", err,
+				"pod", log.KObj(pod),
+				"node", pod.Spec.NodeName,
+			)
+			continue
+		}
+		fn(pool, ip)
+	}
 }
 
 // recyclingPodIP recycling pod ip
 func (c *PodController) recyclingPodIP(ctx context.Context, pod *corev1.Pod) {
-	// Skip host network
-	if pod.Spec.HostNetwork {
-		return
-	}
-
-	if c.nodeCacheGetter == nil {
-		return
-	}
-
-	_, has := c.nodeGetFunc(pod.Spec.NodeName)
-	if !has {
-		return
-	}
-
-	node, ok := c.nodeCacheGetter.Get(pod.Spec.NodeName)
-	if !ok {
-		return
-	}
-
-	cidrs := []string{c.defaultCIDR}
-	if len(node.Spec.PodCIDRs) != 0 {
-		cidrs = node.Spec.PodCIDRs
-	} else if node.Spec.PodCIDR != "" {
-		cidrs = []string{node.Spec.PodCIDR}
-	}
-
-	ips := make([]string, 0, min(len(pod.Status.PodIPs), 1))
-	if len(pod.Status.PodIPs) != 0 {
-		for _, podIP := range pod.Status.PodIPs {
-			ips = append(ips, podIP.IP)
-		}
-	} else if pod.Status.PodIP != "" {
-		ips = []string{pod.Status.PodIP}
-	}
-
-	for i, ip := range ips {
-		if i >= len(cidrs) {
-			break
-		}
-		pool, err := c.ipPool(cidrs[i])
-		if err != nil {
-			logger := log.FromContext(ctx)
-			logger.Error("Failed to get ip pool",
-				"err", err,
-				"pod", log.KObj(pod),
-				"node", pod.Spec.NodeName,
-			)
-		} else {
-			pool.Put(ip)
-		}
-	}
+	c.rangePodIPPools(ctx, pod, (*ipPool).Put)
 }
 
+// markPodIP marks the pod IP that existed before the kubelet was started
 func (c *PodController) markPodIP(ctx context.Context, pod *corev1.Pod) {
-	// Skip host network
-	if pod.Spec.HostNetwork {
-		return
-	}
-
-	if c.nodeCacheGetter == nil {
-		return
-	}
-
-	_, has := c.nodeGetFunc(pod.Spec.NodeName)
-	if !has {
-		return
-	}
-
-	node, ok := c.nodeCacheGetter.Get(pod.Spec.NodeName)
-	if !ok {
-		return
-	}
-
-	cidrs := []string{c.defaultCIDR}
-	if len(node.Spec.PodCIDRs) != 0 {
-		cidrs = node.Spec.PodCIDRs
-	} else if node.Spec.PodCIDR != "" {
-		cidrs = []string{node.Spec.PodCIDR}
-	}
-
-	ips := make([]string, 0, min(len(pod.Status.PodIPs), 1))
-	if len(pod.Status.PodIPs) != 0 {
-		for _, podIP := range pod.Status.PodIPs {
-			ips = append(ips, podIP.IP)
-		}
-	} else if pod.Status.PodIP != "" {
-		ips = []string{pod.Status.PodIP}
-	}
-
-	// Mark the pod IP that existed before the kubelet was started
-
-	for i, ip := range ips {
-		if i >= len(cidrs) {
-			break
-		}
-		pool, err := c.ipPool(cidrs[i])
-		if err != nil {
-			logger := log.FromContext(ctx)
-			logger.Error("Failed to get ip pool",
-				"err", err,
-				"pod", log.KObj(pod),
-				"node", pod.Spec.NodeName,
-			)
-		} else {
-			pool.Use(ip)
-		}
-	}
+	c.rangePodIPPools(ctx, pod, (*ipPool).Use)
 }
 
 func (c *PodController) funcNodeIP() string {
@@ -734,13 +708,12 @@ func (c *PodController) funcNodeIPsWith(nodeName string) []string {
 	return c.nodeIPs()
 }
 
-func (c *PodController) funcPodIP() string {
-	podCIDR := c.defaultCIDR
-	pool, err := c.ipPool(podCIDR)
-	if err == nil {
-		return pool.Get()
+func (c *PodController) funcPodIP() (string, error) {
+	pool, err := c.ipPool(c.defaultCIDR)
+	if err != nil {
+		return c.nodeIP, nil
 	}
-	return c.nodeIP
+	return pool.Get()
 }
 
 func (c *PodController) funcPodIPWith(nodeName string, hostNetwork bool, uid, name, namespace string) (string, error) {
@@ -748,32 +721,16 @@ func (c *PodController) funcPodIPWith(nodeName string, hostNetwork bool, uid, na
 		return c.funcNodeIPWith(nodeName), nil
 	}
 
-	if c.nodeCacheGetter == nil {
-		return c.nodeIP, nil
-	}
-
-	_, has := c.nodeGetFunc(nodeName)
-	if !has {
-		return c.nodeIP, nil
-	}
-
-	node, ok := c.nodeCacheGetter.Get(nodeName)
+	podCIDRs, ok := c.nodePodCIDRs(nodeName)
 	if !ok {
 		return c.nodeIP, nil
 	}
 
-	podCIDRs := []string{c.defaultCIDR}
-	if len(node.Spec.PodCIDRs) != 0 {
-		podCIDRs = node.Spec.PodCIDRs
-	} else if node.Spec.PodCIDR != "" {
-		podCIDRs = []string{node.Spec.PodCIDR}
-	}
-
 	pool, err := c.ipPool(podCIDRs[0])
-	if err == nil {
-		return pool.Get(), nil
+	if err != nil {
+		return c.nodeIP, nil
 	}
-	return c.nodeIP, nil
+	return pool.Get()
 }
 
 func (c *PodController) funcPodIPsWith(nodeName string, hostNetwork bool, uid, name, namespace string) ([]string, error) {
@@ -781,34 +738,28 @@ func (c *PodController) funcPodIPsWith(nodeName string, hostNetwork bool, uid, n
 		return c.funcNodeIPsWith(nodeName), nil
 	}
 
-	if c.nodeCacheGetter == nil {
-		return c.nodeIPs(), nil
-	}
-
-	_, has := c.nodeGetFunc(nodeName)
-	if !has {
-		return c.nodeIPs(), nil
-	}
-
-	node, ok := c.nodeCacheGetter.Get(nodeName)
+	podCIDRs, ok := c.nodePodCIDRs(nodeName)
 	if !ok {
 		return c.nodeIPs(), nil
 	}
 
-	podCIDRs := []string{c.defaultCIDR}
-	if len(node.Spec.PodCIDRs) != 0 {
-		podCIDRs = node.Spec.PodCIDRs
-	} else if node.Spec.PodCIDR != "" {
-		podCIDRs = []string{node.Spec.PodCIDR}
-	}
-
 	ips := make([]string, 0, len(podCIDRs))
+	pools := make([]*ipPool, 0, len(podCIDRs))
 	for _, podCIDR := range podCIDRs {
 		pool, err := c.ipPool(podCIDR)
 		if err != nil {
 			continue
 		}
-		ips = append(ips, pool.Get())
+		ip, err := pool.Get()
+		if err != nil {
+			// Release the IPs already allocated for this pod.
+			for i, p := range pools {
+				p.Put(ips[i])
+			}
+			return nil, err
+		}
+		ips = append(ips, ip)
+		pools = append(pools, pool)
 	}
 	if len(ips) == 0 {
 		return c.nodeIPs(), nil
