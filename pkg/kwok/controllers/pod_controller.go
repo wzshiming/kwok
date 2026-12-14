@@ -709,11 +709,11 @@ func (c *PodController) funcNodeIPsWith(nodeName string) []string {
 }
 
 func (c *PodController) funcPodIP() (string, error) {
-	pool, err := c.ipPool(c.defaultCIDR)
-	if err != nil {
-		return c.nodeIP, nil
+	// Fall back to the node IP if the CIDR is invalid.
+	if pool, err := c.ipPool(c.defaultCIDR); err == nil {
+		return pool.Get()
 	}
-	return pool.Get()
+	return c.nodeIP, nil
 }
 
 func (c *PodController) funcPodIPWith(nodeName string, hostNetwork bool, uid, name, namespace string) (string, error) {
@@ -726,11 +726,11 @@ func (c *PodController) funcPodIPWith(nodeName string, hostNetwork bool, uid, na
 		return c.nodeIP, nil
 	}
 
-	pool, err := c.ipPool(podCIDRs[0])
-	if err != nil {
-		return c.nodeIP, nil
+	// Fall back to the node IP if the CIDR is invalid.
+	if pool, err := c.ipPool(podCIDRs[0]); err == nil {
+		return pool.Get()
 	}
-	return pool.Get()
+	return c.nodeIP, nil
 }
 
 func (c *PodController) funcPodIPsWith(nodeName string, hostNetwork bool, uid, name, namespace string) ([]string, error) {
