@@ -23,6 +23,7 @@ import (
 	"math"
 	"net"
 	"reflect"
+	"strings"
 	"sync"
 	"time"
 
@@ -206,11 +207,44 @@ func strategicMergePatchMap(event *lifecycle.Event, patchData []byte, schema str
 	}
 
 	// The merge modifies the original map in place, so work on a copy.
-	sum, err = strategicpatch.StrategicMergeMapPatchUsingLookupPatchMeta(runtime.DeepCopyJSON(original), patch, schema)
+	sum, err = strategicpatch.StrategicMergeMapPatchUsingLookupPatchMeta(copyForPatch(original, patch), patch, schema)
 	if err != nil {
 		return nil, nil, err
 	}
 	return original, sum, nil
+}
+
+// copyForPatch returns a copy of original that the patch can be merged into
+// without modifying original.
+// A merge only modifies the parts of original that the patch has keys for,
+// so only those parts are copied, the rest is shared with original.
+func copyForPatch(original, patch map[string]any) map[string]any {
+	for k := range patch {
+		if strings.HasPrefix(k, "$") {
+			// Directives like $retainKeys, $setElementOrder or $deleteFromPrimitiveList
+			// can modify keys other than their own, copy everything at this level.
+			return runtime.DeepCopyJSON(original)
+		}
+	}
+
+	out := make(map[string]any, len(original))
+	for k, v := range original {
+		out[k] = v
+	}
+	for k, p := range patch {
+		v, ok := original[k]
+		if !ok {
+			continue
+		}
+		vm, ok1 := v.(map[string]any)
+		pm, ok2 := p.(map[string]any)
+		if ok1 && ok2 {
+			out[k] = copyForPatch(vm, pm)
+			continue
+		}
+		out[k] = runtime.DeepCopyJSONValue(v)
+	}
+	return out
 }
 
 // checkNeedStrategicMergePatchWithTyped checks if the typed object needs to be patched
