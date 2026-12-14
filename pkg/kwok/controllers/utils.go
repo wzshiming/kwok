@@ -21,7 +21,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"math"
-	"net"
+	"net/netip"
 	"sync"
 	"time"
 
@@ -33,76 +33,111 @@ import (
 	"k8s.io/apimachinery/pkg/util/strategicpatch"
 
 	"sigs.k8s.io/kwok/pkg/utils/lifecycle"
-	utilsnet "sigs.k8s.io/kwok/pkg/utils/net"
 	"sigs.k8s.io/kwok/pkg/utils/wait"
 )
 
+// ipPool allocates IPs from a CIDR.
+// IPs are tracked as netip.Addr to avoid parsing and string allocations.
 type ipPool struct {
 	mut    sync.Mutex
-	used   map[string]struct{}
-	usable map[string]struct{}
-	cidr   *net.IPNet
-	index  int
+	prefix netip.Prefix
+	// next is the next never-allocated candidate address.
+	next netip.Addr
+	// used holds the addresses currently allocated.
+	used map[netip.Addr]struct{}
+	// free holds released addresses that can be reused.
+	// An entry may be stale if it was marked as used after being released,
+	// so it is checked against used when popped.
+	free []netip.Addr
 }
 
-func newIPPool(cidr *net.IPNet) *ipPool {
+func newIPPool(prefix netip.Prefix) *ipPool {
 	return &ipPool{
-		used:   make(map[string]struct{}),
-		usable: make(map[string]struct{}),
-		cidr:   cidr,
+		prefix: prefix,
+		next:   prefix.Addr().Next(),
+		used:   make(map[netip.Addr]struct{}),
 	}
 }
 
-func (i *ipPool) new() string {
-	for {
-		i.index++
-		ip := utilsnet.AddIP(i.cidr.IP, i.index).String()
+func parseIPPoolPrefix(cidr string) (netip.Prefix, error) {
+	prefix, err := netip.ParsePrefix(cidr)
+	if err != nil {
+		return netip.Prefix{}, err
+	}
+	// Keep the address as given (it is the base of allocation), only unmap it.
+	return netip.PrefixFrom(prefix.Addr().Unmap(), prefix.Bits()), nil
+}
 
+func (i *ipPool) contains(ip netip.Addr) bool {
+	return ip.IsValid() && i.prefix.Contains(ip)
+}
+
+// new allocates an address that has never been handed out by this pool.
+func (i *ipPool) new() (netip.Addr, error) {
+	for i.contains(i.next) {
+		ip := i.next
+		i.next = ip.Next()
 		if _, ok := i.used[ip]; ok {
 			continue
 		}
-
 		i.used[ip] = struct{}{}
-		i.usable[ip] = struct{}{}
-		return ip
+		return ip, nil
 	}
+	return netip.Addr{}, fmt.Errorf("ip pool %s exhausted", i.prefix)
 }
 
-func (i *ipPool) Get() string {
+// Get allocates an IP from the pool.
+func (i *ipPool) Get() (string, error) {
 	i.mut.Lock()
 	defer i.mut.Unlock()
-	ip := ""
-	if len(i.usable) != 0 {
-		for s := range i.usable {
-			ip = s
-			break
+	for len(i.free) != 0 {
+		ip := i.free[len(i.free)-1]
+		i.free = i.free[:len(i.free)-1]
+		if _, ok := i.used[ip]; ok {
+			continue
 		}
+		i.used[ip] = struct{}{}
+		return ip.String(), nil
 	}
-	if ip == "" {
-		ip = i.new()
+	ip, err := i.new()
+	if err != nil {
+		return "", err
 	}
-	delete(i.usable, ip)
-	i.used[ip] = struct{}{}
-	return ip
+	return ip.String(), nil
 }
 
+// Put releases an IP back to the pool.
 func (i *ipPool) Put(ip string) {
-	i.mut.Lock()
-	defer i.mut.Unlock()
-	if !i.cidr.Contains(net.ParseIP(ip)) {
+	addr, err := netip.ParseAddr(ip)
+	if err != nil {
 		return
 	}
-	delete(i.used, ip)
-	i.usable[ip] = struct{}{}
+	addr = addr.Unmap()
+	i.mut.Lock()
+	defer i.mut.Unlock()
+	if !i.contains(addr) {
+		return
+	}
+	if _, ok := i.used[addr]; !ok {
+		return
+	}
+	delete(i.used, addr)
+	i.free = append(i.free, addr)
 }
 
+// Use marks an IP as allocated.
 func (i *ipPool) Use(ip string) {
-	i.mut.Lock()
-	defer i.mut.Unlock()
-	if !i.cidr.Contains(net.ParseIP(ip)) {
+	addr, err := netip.ParseAddr(ip)
+	if err != nil {
 		return
 	}
-	i.used[ip] = struct{}{}
+	addr = addr.Unmap()
+	i.mut.Lock()
+	defer i.mut.Unlock()
+	if !i.contains(addr) {
+		return
+	}
+	i.used[addr] = struct{}{}
 }
 
 func labelsParse(selector string) (labels.Selector, error) {
