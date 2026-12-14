@@ -120,7 +120,7 @@ type resourceStageJob[T any] struct {
 	// It caches the serialized forms of Resource, so they can be reused by the steps of the Stage.
 	Event *lifecycle.Event
 	Stage *lifecycle.Stage
-	Key      string
+	Key   string
 	// RetryCount is used for tracking the retry times of a job.
 	// Must be initialized to 0.
 	RetryCount *uint64
