@@ -232,6 +232,7 @@ func (c *StageController) preprocess(ctx context.Context, resource *unstructured
 
 	item := resourceStageJob[*unstructured.Unstructured]{
 		Resource:   resource,
+		Event:      event,
 		Stage:      stage,
 		Key:        key,
 		RetryCount: new(uint64),
@@ -254,7 +255,7 @@ func (c *StageController) playStageWorker(ctx context.Context) {
 			return
 		}
 		c.delayQueueMapping.Delete(resource.Key)
-		remainIndex, err := c.playStage(ctx, resource.Resource, resource.Stage, int(*resource.StepIndex))
+		remainIndex, err := c.playStage(ctx, resource.Resource, resource.Event, resource.Stage, int(*resource.StepIndex))
 		if err != nil {
 			logger.Error("failed to apply stage",
 				"err", err,
@@ -281,7 +282,7 @@ func (c *StageController) playStageWorker(ctx context.Context) {
 
 // playStage plays the stage.
 // The returned boolean indicates whether the applying action needs to be retried.
-func (c *StageController) playStage(ctx context.Context, resource *unstructured.Unstructured, stage *lifecycle.Stage, stepIndex int) (int, error) {
+func (c *StageController) playStage(ctx context.Context, resource *unstructured.Unstructured, event *lifecycle.Event, stage *lifecycle.Stage, stepIndex int) (int, error) {
 	logger := log.FromContext(ctx)
 	logger = logger.With(
 		"resource", log.KObj(resource),
@@ -293,7 +294,7 @@ func (c *StageController) playStage(ctx context.Context, resource *unstructured.
 	)
 
 	remainIndex, err := stage.DoSteps(
-		stepIndex, resource.GetFinalizers(), resource.Object, c.renderer,
+		stepIndex, resource.GetFinalizers(), event, c.renderer,
 		func(event *internalversion.StageEvent) error {
 			if c.recorder != nil {
 				c.recorder.Event(&corev1.ObjectReference{
@@ -315,7 +316,7 @@ func (c *StageController) playStage(ctx context.Context, resource *unstructured.
 			return nil
 		},
 		func(patch *lifecycle.Patch) error {
-			changed, err := checkNeedPatch(resource, patch.Data, patch.Type, c.schema)
+			changed, err := checkNeedPatch(event, patch.Data, patch.Type, c.schema)
 			if err != nil {
 				return fmt.Errorf("failed to check need patch for resource %s: %w", resource.GetName(), err)
 			}

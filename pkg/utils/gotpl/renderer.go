@@ -20,6 +20,7 @@ import (
 	"bytes"
 	"encoding/json"
 	"fmt"
+	"io"
 	"slices"
 	"strings"
 	"text/template"
@@ -72,26 +73,72 @@ func (r *renderer) render(buf *bytes.Buffer, text string, original any) error {
 		r.cache.Store(text, temp)
 	}
 
-	buf.Reset()
-	err := json.NewEncoder(buf).Encode(original)
-	if err != nil {
-		return fmt.Errorf("json encoding: %w", err)
-	}
-
 	var data any
-	decoder := json.NewDecoder(buf)
-	decoder.UseNumber()
-	err = decoder.Decode(&data)
-	if err != nil {
-		return fmt.Errorf("json decoding: %w", err)
+	if d, ok := original.(*Data); ok {
+		data = d.value
+	} else {
+		d, err := newData(buf, original)
+		if err != nil {
+			return err
+		}
+		data = d
 	}
 
 	buf.Reset()
-	err = temp.Execute(buf, data)
+	err := temp.Execute(buf, data)
 	if err != nil {
 		return fmt.Errorf("gotpl execute: %w", err)
 	}
 	return nil
+}
+
+// Data is the original object pre-converted into the form used by templates.
+// Converting an object requires a full JSON round trip, so when the same
+// object is rendered by several templates, convert it once with NewData
+// or NewDataFromJSON and pass the *Data to the Renderer instead.
+type Data struct {
+	value any
+}
+
+// NewData converts the original object into template data.
+func NewData(original any) (*Data, error) {
+	if d, ok := original.(*Data); ok {
+		return d, nil
+	}
+	v, err := newData(bytes.NewBuffer(nil), original)
+	if err != nil {
+		return nil, err
+	}
+	return &Data{value: v}, nil
+}
+
+// NewDataFromJSON converts the JSON encoding of an object into template data.
+func NewDataFromJSON(raw []byte) (*Data, error) {
+	v, err := decodeData(bytes.NewReader(raw))
+	if err != nil {
+		return nil, err
+	}
+	return &Data{value: v}, nil
+}
+
+func newData(buf *bytes.Buffer, original any) (any, error) {
+	buf.Reset()
+	err := json.NewEncoder(buf).Encode(original)
+	if err != nil {
+		return nil, fmt.Errorf("json encoding: %w", err)
+	}
+	return decodeData(buf)
+}
+
+func decodeData(r io.Reader) (any, error) {
+	var data any
+	decoder := json.NewDecoder(r)
+	decoder.UseNumber()
+	err := decoder.Decode(&data)
+	if err != nil {
+		return nil, fmt.Errorf("json decoding: %w", err)
+	}
+	return data, nil
 }
 
 // ToText renders the template with the given text and original object.

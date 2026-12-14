@@ -90,3 +90,33 @@ func TestRenderToJSON(t *testing.T) {
 		})
 	}
 }
+
+func TestRenderWithData(t *testing.T) {
+	original := struct {
+		Name  string `json:"name"`
+		Count int64  `json:"count"`
+	}{Name: "foo", Count: 1000000}
+
+	data, err := NewData(original)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	r := NewRenderer(nil)
+	for _, text := range []string{
+		`{"name":{{ .name }},"count":{{ .count }}}`,
+		`{"name":{{ .name | Quote }}}`,
+	} {
+		want, err := r.ToJSON(text, original)
+		if err != nil {
+			t.Fatal(err)
+		}
+		got, err := r.ToJSON(text, data)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if string(got) != string(want) {
+			t.Errorf("render with data = %s, want %s", got, want)
+		}
+	}
+}

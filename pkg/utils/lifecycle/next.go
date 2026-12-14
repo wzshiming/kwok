@@ -32,7 +32,7 @@ import (
 func doStageSteps(
 	nextSteps []internalversion.StageStep,
 	metaFinalizers []string,
-	resource any,
+	event *Event,
 	renderer gotpl.Renderer,
 	sendEvent func(event *internalversion.StageEvent) error,
 	deleteResource func() error,
@@ -81,7 +81,11 @@ func doStageSteps(
 		}
 
 		if step.Patch != nil {
-			patchData, patchType, err := computePatch(renderer, resource, step.Patch)
+			data, err := event.TemplateData()
+			if err != nil {
+				return i, fmt.Errorf("failed to convert resource for step %d: %w", i, err)
+			}
+			patchData, patchType, err := computePatch(renderer, event.Data, data, step.Patch)
 			if err != nil {
 				return i, fmt.Errorf("failed to compute patch %w", err)
 			}
@@ -100,7 +104,11 @@ func doStageSteps(
 		}
 
 		if step.Apply != nil {
-			applyData, applyType, err := computeApply(renderer, resource, step.Apply)
+			data, err := event.TemplateData()
+			if err != nil {
+				return i, fmt.Errorf("failed to convert resource for step %d: %w", i, err)
+			}
+			applyData, applyType, err := computeApply(renderer, data, step.Apply)
 			if err != nil {
 				return i, fmt.Errorf("failed to compute apply %w", err)
 			}
@@ -129,22 +137,23 @@ type Patch struct {
 	Impersonation *internalversion.ImpersonationConfig
 }
 
-func computePatch(renderer gotpl.Renderer, resource any, patch *internalversion.StagePatch) ([]byte, types.PatchType, error) {
+// computePatch renders the patch of the resource, data is the template data of the resource.
+func computePatch(renderer gotpl.Renderer, resource any, data *gotpl.Data, patch *internalversion.StagePatch) ([]byte, types.PatchType, error) {
 	switch format.ElemOrDefault(patch.Type) {
 	case internalversion.StagePatchTypeJSONPatch:
-		patchData, err := computeJSONPatch(renderer, resource, patch.Root, patch.Template)
+		patchData, err := computeJSONPatch(renderer, data, patch.Root, patch.Template)
 		if err != nil {
 			return nil, "", err
 		}
 		return patchData, types.JSONPatchType, nil
 	case internalversion.StagePatchTypeStrategicMergePatch:
-		patchData, err := computeMergePatch(renderer, resource, patch.Root, patch.Template)
+		patchData, err := computeMergePatch(renderer, data, patch.Root, patch.Template)
 		if err != nil {
 			return nil, "", err
 		}
 		return patchData, types.StrategicMergePatchType, nil
 	case internalversion.StagePatchTypeMergePatch:
-		patchData, err := computeMergePatch(renderer, resource, patch.Root, patch.Template)
+		patchData, err := computeMergePatch(renderer, data, patch.Root, patch.Template)
 		if err != nil {
 			return nil, "", err
 		}
@@ -152,13 +161,13 @@ func computePatch(renderer gotpl.Renderer, resource any, patch *internalversion.
 	case "":
 		switch resource.(type) {
 		case *corev1.Node, *corev1.Pod:
-			patchData, err := computeMergePatch(renderer, resource, patch.Root, patch.Template)
+			patchData, err := computeMergePatch(renderer, data, patch.Root, patch.Template)
 			if err != nil {
 				return nil, "", err
 			}
 			return patchData, types.StrategicMergePatchType, nil
 		}
-		patchData, err := computeMergePatch(renderer, resource, patch.Root, patch.Template)
+		patchData, err := computeMergePatch(renderer, data, patch.Root, patch.Template)
 		if err != nil {
 			return nil, "", err
 		}
@@ -168,8 +177,8 @@ func computePatch(renderer gotpl.Renderer, resource any, patch *internalversion.
 	return nil, "", fmt.Errorf("unknown patch type %s", *patch.Type)
 }
 
-func computeMergePatch(renderer gotpl.Renderer, resource any, root, tpl string) ([]byte, error) {
-	patchData, err := renderer.ToJSON(tpl, resource)
+func computeMergePatch(renderer gotpl.Renderer, data *gotpl.Data, root, tpl string) ([]byte, error) {
+	patchData, err := renderer.ToJSON(tpl, data)
 	if err != nil {
 		return nil, err
 	}
@@ -177,8 +186,8 @@ func computeMergePatch(renderer gotpl.Renderer, resource any, root, tpl string) 
 	return wrapMergePatchData(root, patchData)
 }
 
-func computeJSONPatch(renderer gotpl.Renderer, resource any, root, tpl string) ([]byte, error) {
-	patchData, err := renderer.ToJSON(tpl, resource)
+func computeJSONPatch(renderer gotpl.Renderer, data *gotpl.Data, root, tpl string) ([]byte, error) {
+	patchData, err := renderer.ToJSON(tpl, data)
 	if err != nil {
 		return nil, err
 	}
@@ -235,8 +244,8 @@ type Apply struct {
 	Impersonation *internalversion.ImpersonationConfig
 }
 
-func computeApply(renderer gotpl.Renderer, resource any, apply *internalversion.StageApply) ([]byte, types.PatchType, error) {
-	applyData, err := renderer.ToJSON(apply.Template, resource)
+func computeApply(renderer gotpl.Renderer, data *gotpl.Data, apply *internalversion.StageApply) ([]byte, types.PatchType, error) {
+	applyData, err := renderer.ToJSON(apply.Template, data)
 	if err != nil {
 		return nil, "", err
 	}

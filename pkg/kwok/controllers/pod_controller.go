@@ -265,6 +265,7 @@ func (c *PodController) preprocess(ctx context.Context, pod *corev1.Pod) error {
 
 	item := resourceStageJob[*corev1.Pod]{
 		Resource:   pod,
+		Event:      event,
 		Stage:      stage,
 		Key:        key,
 		RetryCount: new(uint64),
@@ -286,7 +287,7 @@ func (c *PodController) playStageWorker(ctx context.Context) {
 			return
 		}
 		c.delayQueueMapping.Delete(pod.Key)
-		remainIndex, err := c.playStage(ctx, pod.Resource, pod.Stage, int(*pod.StepIndex))
+		remainIndex, err := c.playStage(ctx, pod.Resource, pod.Event, pod.Stage, int(*pod.StepIndex))
 		if err != nil {
 			logger.Error("failed to apply stage",
 				"err", err,
@@ -313,7 +314,7 @@ func (c *PodController) playStageWorker(ctx context.Context) {
 
 // playStage plays the stage.
 // The returned boolean indicates whether the applying action needs to be retried.
-func (c *PodController) playStage(ctx context.Context, pod *corev1.Pod, stage *lifecycle.Stage, stepIndex int) (int, error) {
+func (c *PodController) playStage(ctx context.Context, pod *corev1.Pod, event *lifecycle.Event, stage *lifecycle.Stage, stepIndex int) (int, error) {
 	logger := log.FromContext(ctx)
 	logger = logger.With(
 		"pod", log.KObj(pod),
@@ -326,7 +327,7 @@ func (c *PodController) playStage(ctx context.Context, pod *corev1.Pod, stage *l
 	)
 
 	remainIndex, err := stage.DoSteps(
-		stepIndex, pod.Finalizers, pod, c.renderer,
+		stepIndex, pod.Finalizers, event, c.renderer,
 		func(event *internalversion.StageEvent) error {
 			if c.recorder != nil {
 				c.recorder.Event(&corev1.ObjectReference{
@@ -348,7 +349,7 @@ func (c *PodController) playStage(ctx context.Context, pod *corev1.Pod, stage *l
 		},
 		func(patch *lifecycle.Patch) error {
 			c.markPodIP(ctx, pod)
-			changed, err := checkNeedPatchWithTyped(pod, patch.Data, patch.Type)
+			changed, err := checkNeedPatchWithTyped(pod, event, patch.Data, patch.Type)
 			if err != nil {
 				return fmt.Errorf("failed to check need patch for pod %s: %w", pod.Name, err)
 			}

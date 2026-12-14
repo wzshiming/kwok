@@ -18,8 +18,10 @@ package lifecycle
 
 import (
 	"context"
+	"encoding/json"
 	"fmt"
 	"maps"
+	"math/big"
 	"math/rand"
 	"reflect"
 	"slices"
@@ -325,26 +327,88 @@ type Stage struct {
 	env *cel.Environment
 }
 
-// Event represents a lifecycle event that can be matched against stage conditions
-// It contains the resource's labels, annotations, raw data, and a cached JSON representation
+// Event represents a lifecycle event that can be matched against stage conditions.
+// It contains the resource's labels, annotations and raw data.
+//
+// The JSON encoding of Data and the values derived from it are computed lazily
+// and cached, so a resource is serialized at most once no matter how many
+// stages are matched and how many steps are executed.
+// Data must not be modified after the Event is used.
+// An Event is not safe for concurrent use.
 type Event struct {
-	Labels       labels.Set
-	Annotations  labels.Set
-	Data         any
+	Labels      labels.Set
+	Annotations labels.Set
+	Data        any
+
+	jsonData     []byte
 	jsonStandard any
+	templateData *gotpl.Data
+}
+
+// JSON returns the JSON encoding of Data.
+// The returned bytes are cached and must not be modified.
+func (m *Event) JSON() ([]byte, error) {
+	if m.jsonData != nil {
+		return m.jsonData, nil
+	}
+	data, err := json.Marshal(m.Data)
+	if err != nil {
+		return nil, err
+	}
+	m.jsonData = data
+	return data, nil
+}
+
+// JSONStandard returns Data converted to the generic JSON form
+// (nil, bool, float64, string, []any and map[string]any).
+// The returned value is cached and must not be modified.
+func (m *Event) JSONStandard() (any, error) {
+	if m.jsonStandard != nil {
+		return m.jsonStandard, nil
+	}
+
+	var out any
+	switch m.Data.(type) {
+	case nil, bool, int, float64, *big.Int, string, []any, map[string]any:
+		out = m.Data
+	default:
+		data, err := m.JSON()
+		if err != nil {
+			return nil, err
+		}
+		err = json.Unmarshal(data, &out)
+		if err != nil {
+			return nil, err
+		}
+	}
+	m.jsonStandard = out
+	return out, nil
 }
 
 func (m *Event) toJSONStandard() any {
-	if m.jsonStandard != nil {
-		return m.jsonStandard
-	}
-	j, err := expression.ToJSONStandard(m.Data)
+	j, err := m.JSONStandard()
 	if err != nil {
 		// This should never happen as all resources should be convertible to JSON
 		panic(fmt.Errorf("failed to convert data to JSON standard: %v, error: %w", m.Data, err))
 	}
-	m.jsonStandard = j
 	return j
+}
+
+// TemplateData returns Data converted for rendering templates.
+func (m *Event) TemplateData() (*gotpl.Data, error) {
+	if m.templateData != nil {
+		return m.templateData, nil
+	}
+	data, err := m.JSON()
+	if err != nil {
+		return nil, err
+	}
+	d, err := gotpl.NewDataFromJSON(data)
+	if err != nil {
+		return nil, err
+	}
+	m.templateData = d
+	return d, nil
 }
 
 func (m *Event) toCELStandard() map[string]any {
@@ -493,14 +557,14 @@ func (s *Stage) DelayRangePossible(ctx context.Context, event *Event, now time.T
 func (s *Stage) DoSteps(
 	stepIndex int,
 	metaFinalizers []string,
-	resource any,
+	event *Event,
 	renderer gotpl.Renderer,
 	sendEvent func(event *internalversion.StageEvent) error,
 	deleteResource func() error,
 	patchResource func(patch *Patch) error,
 	applyResource func(apply *Apply) error,
 ) (int, error) {
-	remainStepIndex, err := doStageSteps(s.nextSteps[stepIndex:], metaFinalizers, resource, renderer, sendEvent, deleteResource, patchResource, applyResource)
+	remainStepIndex, err := doStageSteps(s.nextSteps[stepIndex:], metaFinalizers, event, renderer, sendEvent, deleteResource, patchResource, applyResource)
 	if remainStepIndex >= 0 {
 		remainStepIndex += stepIndex
 	}
