@@ -2428,6 +2428,22 @@ is the default value for flag &ndash;cidr</p>
 </tr>
 <tr>
 <td>
+<code>enableStrictPodIPAllocation</code>
+<em>
+bool
+</em>
+</td>
+<td>
+<p>EnableStrictPodIPAllocation keeps pod IPs inside the pod CIDR.
+The network address and, for IPv4, the broadcast address are not handed out.
+When the CIDR is used up, the pod stays Pending with a FailedCreatePodSandBox event
+and is retried until an IP is released, as with a real CNI IPAM.
+When false, allocation keeps going past the end of the CIDR.
+is the default value for flag &ndash;enable-strict-pod-ip-allocation</p>
+</td>
+</tr>
+<tr>
+<td>
 <code>nodeIP</code>
 <em>
 string

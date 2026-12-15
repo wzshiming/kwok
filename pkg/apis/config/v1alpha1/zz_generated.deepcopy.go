@@ -214,6 +214,11 @@ func (in *KwokConfigurationOptions) DeepCopyInto(out *KwokConfigurationOptions) 
 		*out = make([]string, len(*in))
 		copy(*out, *in)
 	}
+	if in.EnableStrictPodIPAllocation != nil {
+		in, out := &in.EnableStrictPodIPAllocation, &out.EnableStrictPodIPAllocation
+		*out = new(bool)
+		**out = **in
+	}
 	if in.ManageAllNodes != nil {
 		in, out := &in.ManageAllNodes, &out.ManageAllNodes
 		*out = new(bool)

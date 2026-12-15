@@ -1546,6 +1546,9 @@ func Convert_v1alpha1_KwokConfiguration_To_internalversion_KwokConfiguration(in 
 func autoConvert_internalversion_KwokConfigurationOptions_To_v1alpha1_KwokConfigurationOptions(in *KwokConfigurationOptions, out *configv1alpha1.KwokConfigurationOptions, s conversion.Scope) error {
 	out.EnableCRDs = *(*[]string)(unsafe.Pointer(&in.EnableCRDs))
 	out.CIDR = in.CIDR
+	if err := v1.Convert_bool_To_Pointer_bool(&in.EnableStrictPodIPAllocation, &out.EnableStrictPodIPAllocation, s); err != nil {
+		return err
+	}
 	out.NodeIP = in.NodeIP
 	out.NodeName = in.NodeName
 	out.NodePort = in.NodePort
@@ -1591,6 +1594,9 @@ func Convert_internalversion_KwokConfigurationOptions_To_v1alpha1_KwokConfigurat
 func autoConvert_v1alpha1_KwokConfigurationOptions_To_internalversion_KwokConfigurationOptions(in *configv1alpha1.KwokConfigurationOptions, out *KwokConfigurationOptions, s conversion.Scope) error {
 	out.EnableCRDs = *(*[]string)(unsafe.Pointer(&in.EnableCRDs))
 	out.CIDR = in.CIDR
+	if err := v1.Convert_Pointer_bool_To_bool(&in.EnableStrictPodIPAllocation, &out.EnableStrictPodIPAllocation, s); err != nil {
+		return err
+	}
 	out.NodeIP = in.NodeIP
 	out.NodeName = in.NodeName
 	out.NodePort = in.NodePort

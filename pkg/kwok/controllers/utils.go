@@ -19,6 +19,7 @@ package controllers
 import (
 	"bytes"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"math"
 	"net"
@@ -37,26 +38,76 @@ import (
 	"sigs.k8s.io/kwok/pkg/utils/wait"
 )
 
+// errPodIPExhausted is returned when no IP is left in a pod CIDR.
+var errPodIPExhausted = errors.New("no IP addresses available")
+
+// podIPExhaustedError reports which pod CIDR ran out of addresses.
+type podIPExhaustedError struct {
+	cidr string
+}
+
+func (e *podIPExhaustedError) Error() string {
+	return fmt.Sprintf("%s in range %s", errPodIPExhausted, e.cidr)
+}
+
+func (e *podIPExhaustedError) Unwrap() error {
+	return errPodIPExhausted
+}
+
 type ipPool struct {
 	mut    sync.Mutex
 	used   map[string]struct{}
 	usable map[string]struct{}
 	cidr   *net.IPNet
 	index  int
+	// strict limits allocation to the addresses a real IPAM would hand out:
+	// the network address and, for IPv4, the broadcast address are skipped,
+	// and Get fails once the range is used up.
+	// Without it, allocation keeps counting past the end of the CIDR.
+	strict bool
 }
 
-func newIPPool(cidr *net.IPNet) *ipPool {
+func newIPPool(cidr *net.IPNet, strict bool) *ipPool {
 	return &ipPool{
 		used:   make(map[string]struct{}),
 		usable: make(map[string]struct{}),
 		cidr:   cidr,
+		strict: strict,
 	}
 }
 
-func (i *ipPool) new() string {
+// inRange reports whether ip can be handed out by a strict pool.
+func (i *ipPool) inRange(ip net.IP) bool {
+	if !i.cidr.Contains(ip) {
+		return false
+	}
+	ones, bits := i.cidr.Mask.Size()
+	// RFC 3021: a /31 has no broadcast address, and a /32 is a single host.
+	if bits == net.IPv4len*8 && ones < 31 {
+		ip4 := ip.To4()
+		network := i.cidr.IP.To4().Mask(i.cidr.Mask)
+		broadcast := make(net.IP, net.IPv4len)
+		for b := range broadcast {
+			broadcast[b] = network[b] | ^i.cidr.Mask[b]
+		}
+		if ip4.Equal(broadcast) {
+			return false
+		}
+	}
+	return true
+}
+
+func (i *ipPool) new() (string, error) {
 	for {
 		i.index++
-		ip := utilsnet.AddIP(i.cidr.IP, i.index).String()
+		next := utilsnet.AddIP(i.cidr.IP, i.index)
+		if i.strict && !i.inRange(next) {
+			// Do not keep moving: once the end is reached, only
+			// released addresses can be handed out again.
+			i.index--
+			return "", &podIPExhaustedError{cidr: i.cidr.String()}
+		}
+		ip := next.String()
 
 		if _, ok := i.used[ip]; ok {
 			continue
@@ -64,11 +115,11 @@ func (i *ipPool) new() string {
 
 		i.used[ip] = struct{}{}
 		i.usable[ip] = struct{}{}
-		return ip
+		return ip, nil
 	}
 }
 
-func (i *ipPool) Get() string {
+func (i *ipPool) Get() (string, error) {
 	i.mut.Lock()
 	defer i.mut.Unlock()
 	ip := ""
@@ -79,11 +130,15 @@ func (i *ipPool) Get() string {
 		}
 	}
 	if ip == "" {
-		ip = i.new()
+		var err error
+		ip, err = i.new()
+		if err != nil {
+			return "", err
+		}
 	}
 	delete(i.usable, ip)
 	i.used[ip] = struct{}{}
-	return ip
+	return ip, nil
 }
 
 func (i *ipPool) Put(ip string) {
@@ -139,6 +194,11 @@ func backoffDelayByStep(steps uint64, c wait.Backoff) time.Duration {
 
 // shouldRetry determines if a certain error needs to be retried
 func shouldRetry(err error) bool {
+	// if the pod CIDR is used up, wait for an IP to be released,
+	// like the kubelet retrying to create the pod sandbox
+	if errors.Is(err, errPodIPExhausted) {
+		return true
+	}
 	// if apiserver is not reachable
 	if utilnet.IsConnectionRefused(err) {
 		return true

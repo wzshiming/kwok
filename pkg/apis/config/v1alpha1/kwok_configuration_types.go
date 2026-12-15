@@ -52,6 +52,15 @@ type KwokConfigurationOptions struct {
 	// +default="10.0.0.0/24"
 	CIDR string `json:"cidr,omitempty"`
 
+	// EnableStrictPodIPAllocation keeps pod IPs inside the pod CIDR.
+	// The network address and, for IPv4, the broadcast address are not handed out.
+	// When the CIDR is used up, the pod stays Pending with a FailedCreatePodSandBox event
+	// and is retried until an IP is released, as with a real CNI IPAM.
+	// When false, allocation keeps going past the end of the CIDR.
+	// is the default value for flag --enable-strict-pod-ip-allocation
+	// +default=false
+	EnableStrictPodIPAllocation *bool `json:"enableStrictPodIPAllocation,omitempty"`
+
 	// The ip of all nodes maintained by the Kwok
 	// is the default value for flag --node-ip
 	NodeIP string `json:"nodeIP,omitempty"`

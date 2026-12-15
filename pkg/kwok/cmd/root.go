@@ -80,6 +80,7 @@ func NewCommand(ctx context.Context) *cobra.Command {
 	flags.Kubeconfig = utilspath.RelFromHome(kubeconfig.GetRecommendedKubeconfigPath())
 
 	cmd.Flags().StringVar(&flags.Options.CIDR, "cidr", flags.Options.CIDR, "CIDR of the pod ip")
+	cmd.Flags().BoolVar(&flags.Options.EnableStrictPodIPAllocation, "enable-strict-pod-ip-allocation", flags.Options.EnableStrictPodIPAllocation, "Keep pod IPs inside the pod CIDR, and leave pods Pending with a FailedCreatePodSandBox event when it is used up")
 	cmd.Flags().StringVar(&flags.Options.NodeIP, "node-ip", flags.Options.NodeIP, "IP of the node")
 	cmd.Flags().StringVar(&flags.Options.NodeName, "node-name", flags.Options.NodeName, "Name of the node")
 	cmd.Flags().IntVar(&flags.Options.NodePort, "node-port", flags.Options.NodePort, "Port of the node")
@@ -283,6 +284,7 @@ func runE(ctx context.Context, flags *flagpole) error {
 		DisregardStatusWithAnnotationSelector: flags.Options.DisregardStatusWithAnnotationSelector,
 		DisregardStatusWithLabelSelector:      flags.Options.DisregardStatusWithLabelSelector,
 		CIDR:                                  flags.Options.CIDR,
+		EnableStrictPodIPAllocation:           flags.Options.EnableStrictPodIPAllocation,
 		NodeIP:                                flags.Options.NodeIP,
 		NodeName:                              flags.Options.NodeName,
 		NodePort:                              flags.Options.NodePort,

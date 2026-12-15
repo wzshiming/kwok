@@ -39,6 +39,10 @@ type KwokConfigurationOptions struct {
 	// The default IP assigned to the Pod on maintained Nodes.
 	CIDR string
 
+	// EnableStrictPodIPAllocation keeps pod IPs inside the pod CIDR,
+	// and leaves the pod Pending when the CIDR is used up.
+	EnableStrictPodIPAllocation bool
+
 	// The ip of all nodes maintained by the Kwok
 	NodeIP string
 

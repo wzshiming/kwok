@@ -38,6 +38,10 @@ func SetObjectDefaults_KwokConfiguration(in *KwokConfiguration) {
 	if in.Options.CIDR == "" {
 		in.Options.CIDR = "10.0.0.0/24"
 	}
+	if in.Options.EnableStrictPodIPAllocation == nil {
+		var ptrVar1 bool = false
+		in.Options.EnableStrictPodIPAllocation = &ptrVar1
+	}
 	if in.Options.ManageAllNodes == nil {
 		var ptrVar1 bool = false
 		in.Options.ManageAllNodes = &ptrVar1
