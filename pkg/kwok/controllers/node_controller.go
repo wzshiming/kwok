@@ -329,6 +329,7 @@ func (c *NodeController) preprocess(ctx context.Context, node *corev1.Node) erro
 
 	item := resourceStageJob[*corev1.Node]{
 		Resource:   node,
+		Event:      event,
 		Stage:      stage,
 		Key:        key,
 		RetryCount: new(uint64),
@@ -350,7 +351,7 @@ func (c *NodeController) playStageWorker(ctx context.Context) {
 			return
 		}
 		c.delayQueueMapping.Delete(node.Key)
-		remainIndex, err := c.playStage(ctx, node.Resource, node.Stage, int(*node.StepIndex))
+		remainIndex, err := c.playStage(ctx, node.Resource, node.Event, node.Stage, int(*node.StepIndex))
 		if err != nil {
 			logger.Error("failed to apply stage",
 				"err", err,
@@ -377,7 +378,7 @@ func (c *NodeController) playStageWorker(ctx context.Context) {
 
 // playStage plays the stage.
 // The returned boolean indicates whether the applying action needs to be retried.
-func (c *NodeController) playStage(ctx context.Context, node *corev1.Node, stage *lifecycle.Stage, stepIndex int) (int, error) {
+func (c *NodeController) playStage(ctx context.Context, node *corev1.Node, event *lifecycle.Event, stage *lifecycle.Stage, stepIndex int) (int, error) {
 	logger := log.FromContext(ctx)
 	logger = logger.With(
 		"node", node.Name,
@@ -389,7 +390,7 @@ func (c *NodeController) playStage(ctx context.Context, node *corev1.Node, stage
 	)
 
 	remainIndex, err := stage.DoSteps(
-		stepIndex, node.Finalizers, node, c.renderer,
+		stepIndex, node.Finalizers, event, c.renderer,
 		func(event *internalversion.StageEvent) error {
 			if c.recorder != nil {
 				c.recorder.Event(&corev1.ObjectReference{
@@ -410,7 +411,7 @@ func (c *NodeController) playStage(ctx context.Context, node *corev1.Node, stage
 			return nil
 		},
 		func(patch *lifecycle.Patch) error {
-			changed, err := checkNeedPatchWithTyped(node, patch.Data, patch.Type)
+			changed, err := checkNeedPatchWithTyped(node, event, patch.Data, patch.Type)
 			if err != nil {
 				return fmt.Errorf("failed to check need patch for node %s: %w", node.Name, err)
 			}
