@@ -114,6 +114,7 @@ type Config struct {
 	DisregardStatusWithAnnotationSelector string
 	DisregardStatusWithLabelSelector      string
 	CIDR                                  string
+	EnableStrictPodIPAllocation           bool
 	NodeIP                                string
 	NodeName                              string
 	NodePort                              int
@@ -468,6 +469,7 @@ func (c *Controller) initPodController(ctx context.Context, lifecycle resources.
 		NodeCacheGetter:                       c.nodeCacheGetter,
 		NodeIP:                                c.conf.NodeIP,
 		CIDR:                                  c.conf.CIDR,
+		EnableStrictPodIPAllocation:           c.conf.EnableStrictPodIPAllocation,
 		DisregardStatusWithAnnotationSelector: c.conf.DisregardStatusWithAnnotationSelector,
 		DisregardStatusWithLabelSelector:      c.conf.DisregardStatusWithLabelSelector,
 		Lifecycle:                             lifecycle,

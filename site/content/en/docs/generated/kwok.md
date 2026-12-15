@@ -12,6 +12,7 @@ kwok [flags]
       --cidr string                                    CIDR of the pod ip (default "10.0.0.0/24")
   -c, --config strings                                 config path (default [~/.kwok/kwok.yaml])
       --enable-crds strings                            List of CRDs to enable
+      --enable-strict-pod-ip-allocation                Keep pod IPs inside the pod CIDR, and leave pods Pending with a FailedCreatePodSandBox event when it is used up
   -h, --help                                           help for kwok
       --kubeconfig string                              Path to the kubeconfig file to use (default "~/.kube/config")
       --manage-all-nodes                               All nodes will be watched and managed. It's conflicted with manage-nodes-with-annotation-selector, manage-nodes-with-label-selector and manage-single-node.

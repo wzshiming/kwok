@@ -18,6 +18,7 @@ package controllers
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"net"
 	"sync/atomic"
@@ -64,6 +65,7 @@ type PodController struct {
 	disregardStatusWithLabelSelector      labels.Selector
 	nodeIP                                string
 	defaultCIDR                           string
+	strictPodIPAllocation                 bool
 	nodeGetFunc                           func(nodeName string) (*NodeInfo, bool)
 	ipPools                               utilsmaps.SyncMap[string, *ipPool]
 	renderer                              gotpl.Renderer
@@ -75,6 +77,7 @@ type PodController struct {
 	delayQueue                            queue.WeightDelayingQueue[resourceStageJob[*corev1.Pod]]
 	backoff                               wait.Backoff
 	delayQueueMapping                     utilsmaps.SyncMap[string, resourceStageJob[*corev1.Pod]]
+	latestResourceVersion                 utilsmaps.SyncMap[string, string]
 	recorder                              record.EventRecorder
 	readOnlyFunc                          func(nodeName string) bool
 	enableMetrics                         bool
@@ -96,6 +99,7 @@ type PodControllerConfig struct {
 	DisregardStatusWithLabelSelector      string
 	NodeIP                                string
 	CIDR                                  string
+	EnableStrictPodIPAllocation           bool
 	NodeGetFunc                           func(nodeName string) (*NodeInfo, bool)
 	NodeHasMetric                         func(nodeName string) bool
 	Lifecycle                             resources.Getter[lifecycle.Lifecycle]
@@ -137,6 +141,7 @@ func NewPodController(conf PodControllerConfig) (*PodController, error) {
 		disregardStatusWithLabelSelector:      disregardStatusWithLabelSelector,
 		nodeIP:                                conf.NodeIP,
 		defaultCIDR:                           conf.CIDR,
+		strictPodIPAllocation:                 conf.EnableStrictPodIPAllocation,
 		nodeGetFunc:                           conf.NodeGetFunc,
 		delayQueue:                            queue.NewWeightDelayingQueue[resourceStageJob[*corev1.Pod]](conf.Clock),
 		backoff:                               defaultBackoff(),
@@ -218,6 +223,8 @@ func (c *PodController) preprocess(ctx context.Context, pod *corev1.Pod) error {
 		"node", pod.Spec.NodeName,
 	)
 
+	c.latestResourceVersion.Store(key, pod.ResourceVersion)
+
 	resourceJob, ok := c.delayQueueMapping.Load(key)
 	if ok {
 		if resourceJob.Resource.ResourceVersion == pod.ResourceVersion {
@@ -244,6 +251,10 @@ func (c *PodController) preprocess(ctx context.Context, pod *corev1.Pod) error {
 		logger.Debug("Skip pod",
 			"reason", "not match any stages",
 		)
+		// A job queued for an older version of the pod no longer applies.
+		if job, ok := c.delayQueueMapping.LoadAndDelete(key); ok {
+			c.delayQueue.Cancel(job)
+		}
 		return nil
 	}
 
@@ -286,6 +297,14 @@ func (c *PodController) playStageWorker(ctx context.Context) {
 			return
 		}
 		c.delayQueueMapping.Delete(pod.Key)
+		if c.isStale(pod) {
+			logger.Debug("Skip stale stage job",
+				"pod", pod.Key,
+				"stage", pod.Stage.Name(),
+				"resourceVersion", pod.Resource.ResourceVersion,
+			)
+			continue
+		}
 		remainIndex, err := c.playStage(ctx, pod.Resource, pod.Stage, int(*pod.StepIndex))
 		if err != nil {
 			logger.Error("failed to apply stage",
@@ -373,6 +392,17 @@ func (c *PodController) playStage(ctx context.Context, pod *corev1.Pod, stage *l
 		},
 	)
 	if err != nil {
+		var exhausted *podIPExhaustedError
+		if errors.As(err, &exhausted) && c.recorder != nil {
+			// Same reason the kubelet reports when the CNI IPAM runs out of addresses.
+			c.recorder.Eventf(&corev1.ObjectReference{
+				Kind:      "Pod",
+				UID:       pod.UID,
+				Name:      pod.Name,
+				Namespace: pod.Namespace,
+			}, corev1.EventTypeWarning, "FailedCreatePodSandBox",
+				"Failed to create pod sandbox: failed to allocate pod IP: %v", exhausted)
+		}
 		if shouldRetry(err) {
 			return remainIndex, err
 		}
@@ -386,6 +416,14 @@ func (c *PodController) playStage(ctx context.Context, pod *corev1.Pod, stage *l
 		c.preprocessChan <- result
 	}
 	return -1, nil
+}
+
+// isStale reports whether a newer version of the pod has been seen
+// since the job was queued. A stale job, such as a retry still waiting
+// for a pod IP, must not patch the pod again.
+func (c *PodController) isStale(job resourceStageJob[*corev1.Pod]) bool {
+	latest, ok := c.latestResourceVersion.Load(job.Key)
+	return ok && latest != job.Resource.ResourceVersion
 }
 
 func (c *PodController) readOnly(nodeName string) bool {
@@ -535,6 +573,7 @@ loop:
 
 					// Cancel delay job
 					key := log.KObj(pod).String()
+					c.latestResourceVersion.Delete(key)
 					resourceJob, ok := c.delayQueueMapping.LoadAndDelete(key)
 					if ok {
 						c.delayQueue.Cancel(resourceJob)
@@ -559,8 +598,7 @@ func (c *PodController) ipPool(cidr string) (*ipPool, error) {
 		return nil, err
 	}
 
-	pool = newIPPool(ipnet)
-	c.ipPools.Store(cidr, pool)
+	pool, _ = c.ipPools.LoadOrStore(cidr, newIPPool(ipnet, c.strictPodIPAllocation))
 	return pool, nil
 }
 
@@ -734,13 +772,13 @@ func (c *PodController) funcNodeIPsWith(nodeName string) []string {
 	return c.nodeIPs()
 }
 
-func (c *PodController) funcPodIP() string {
+func (c *PodController) funcPodIP() (string, error) {
 	podCIDR := c.defaultCIDR
 	pool, err := c.ipPool(podCIDR)
 	if err == nil {
 		return pool.Get()
 	}
-	return c.nodeIP
+	return c.nodeIP, nil
 }
 
 func (c *PodController) funcPodIPWith(nodeName string, hostNetwork bool, uid, name, namespace string) (string, error) {
@@ -771,7 +809,7 @@ func (c *PodController) funcPodIPWith(nodeName string, hostNetwork bool, uid, na
 
 	pool, err := c.ipPool(podCIDRs[0])
 	if err == nil {
-		return pool.Get(), nil
+		return pool.Get()
 	}
 	return c.nodeIP, nil
 }
@@ -803,12 +841,23 @@ func (c *PodController) funcPodIPsWith(nodeName string, hostNetwork bool, uid, n
 	}
 
 	ips := make([]string, 0, len(podCIDRs))
+	pools := make([]*ipPool, 0, len(podCIDRs))
 	for _, podCIDR := range podCIDRs {
 		pool, err := c.ipPool(podCIDR)
 		if err != nil {
 			continue
 		}
-		ips = append(ips, pool.Get())
+		ip, err := pool.Get()
+		if err != nil {
+			// Give back what was taken from the other families,
+			// so a pod that gets no IP holds none.
+			for i, p := range pools {
+				p.Put(ips[i])
+			}
+			return nil, err
+		}
+		ips = append(ips, ip)
+		pools = append(pools, pool)
 	}
 	if len(ips) == 0 {
 		return c.nodeIPs(), nil
