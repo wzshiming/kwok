@@ -340,7 +340,7 @@ func testingStage(ctx context.Context, testTarget obj, event *lifecycle.Event, s
 
 	renderer := gotpl.NewRenderer(fm)
 
-	_, err = stage.DoSteps(0, testTarget.GetFinalizers(), testTarget, renderer,
+	_, err = stage.DoSteps(0, testTarget.GetFinalizers(), event, renderer,
 		func(event *internalversion.StageEvent) error {
 			out = append(out, formatEvent(event))
 			return nil
