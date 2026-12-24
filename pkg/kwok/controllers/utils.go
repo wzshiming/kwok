@@ -87,22 +87,36 @@ func (i *ipPool) Get() string {
 }
 
 func (i *ipPool) Put(ip string) {
-	i.mut.Lock()
-	defer i.mut.Unlock()
-	if !i.cidr.Contains(net.ParseIP(ip)) {
+	ip, ok := i.normalize(ip)
+	if !ok {
 		return
 	}
+	i.mut.Lock()
+	defer i.mut.Unlock()
 	delete(i.used, ip)
 	i.usable[ip] = struct{}{}
 }
 
+// Use marks the ip as used, so that it will not be allocated again until it is put back.
 func (i *ipPool) Use(ip string) {
-	i.mut.Lock()
-	defer i.mut.Unlock()
-	if !i.cidr.Contains(net.ParseIP(ip)) {
+	ip, ok := i.normalize(ip)
+	if !ok {
 		return
 	}
+	i.mut.Lock()
+	defer i.mut.Unlock()
+	delete(i.usable, ip)
 	i.used[ip] = struct{}{}
+}
+
+// normalize returns the ip in the form the pool allocates it,
+// and false if the ip does not belong to the cidr of the pool.
+func (i *ipPool) normalize(ip string) (string, bool) {
+	parsed := net.ParseIP(ip)
+	if parsed == nil || !i.cidr.Contains(parsed) {
+		return "", false
+	}
+	return parsed.String(), true
 }
 
 func labelsParse(selector string) (labels.Selector, error) {

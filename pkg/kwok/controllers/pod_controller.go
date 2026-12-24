@@ -352,7 +352,6 @@ func (c *PodController) playStage(ctx context.Context, pod *corev1.Pod, stage *l
 			return nil
 		},
 		func(patch *lifecycle.Patch) error {
-			c.markPodIP(ctx, pod)
 			changed, err := checkNeedPatchWithTyped(pod, patch.Data, patch.Type)
 			if err != nil {
 				return fmt.Errorf("failed to check need patch for pod %s: %w", pod.Name, err)
@@ -502,6 +501,12 @@ loop:
 					c.putPodInfo(pod)
 				}
 				if c.need(pod) {
+					// Register the IPs that the pod already has, such as the ones allocated
+					// before this controller started, so that they are not allocated again.
+					// It does not wait until all pods are seen, so a pod that is played
+					// before the owner of an IP is seen can still get that IP.
+					c.markPodIP(ctx, pod)
+
 					if c.readOnly(pod.Spec.NodeName) {
 						logger.Debug("Skip pod",
 							"reason", "read only",
@@ -563,8 +568,7 @@ func (c *PodController) ipPool(cidr string) (*ipPool, error) {
 		return nil, err
 	}
 
-	pool = newIPPool(ipnet)
-	c.ipPools.Store(cidr, pool)
+	pool, _ = c.ipPools.LoadOrStore(cidr, newIPPool(ipnet))
 	return pool, nil
 }
 
@@ -623,9 +627,23 @@ func (c *PodController) recyclingPodIP(ctx context.Context, pod *corev1.Pod) {
 	}
 }
 
+// markPodIP marks the IPs that the pod already has as used in the pools of its node.
+// An IP that is not in the CIDR of the pool is ignored.
 func (c *PodController) markPodIP(ctx context.Context, pod *corev1.Pod) {
 	// Skip host network
 	if pod.Spec.HostNetwork {
+		return
+	}
+
+	ips := make([]string, 0, min(len(pod.Status.PodIPs), 1))
+	if len(pod.Status.PodIPs) != 0 {
+		for _, podIP := range pod.Status.PodIPs {
+			ips = append(ips, podIP.IP)
+		}
+	} else if pod.Status.PodIP != "" {
+		ips = []string{pod.Status.PodIP}
+	}
+	if len(ips) == 0 {
 		return
 	}
 
@@ -649,17 +667,6 @@ func (c *PodController) markPodIP(ctx context.Context, pod *corev1.Pod) {
 	} else if node.Spec.PodCIDR != "" {
 		cidrs = []string{node.Spec.PodCIDR}
 	}
-
-	ips := make([]string, 0, min(len(pod.Status.PodIPs), 1))
-	if len(pod.Status.PodIPs) != 0 {
-		for _, podIP := range pod.Status.PodIPs {
-			ips = append(ips, podIP.IP)
-		}
-	} else if pod.Status.PodIP != "" {
-		ips = []string{pod.Status.PodIP}
-	}
-
-	// Mark the pod IP that existed before the kubelet was started
 
 	for i, ip := range ips {
 		if i >= len(cidrs) {

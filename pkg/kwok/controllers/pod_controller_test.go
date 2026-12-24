@@ -21,6 +21,7 @@ import (
 	"fmt"
 	"net"
 	"os"
+	"reflect"
 	"testing"
 	"time"
 
@@ -386,5 +387,171 @@ func TestPodController(t *testing.T) {
 	}, wait.WithContinueOnError(10))
 	if err != nil {
 		t.Fatal(err)
+	}
+}
+
+func TestPodControllerMarkExistingPodIP(t *testing.T) {
+	const (
+		// node is the node that the controller plays the stages of pods for
+		node = "node0"
+		// readOnlyNode is the node whose pods are only watched by the controller
+		readOnlyNode = "node1"
+	)
+	tests := []struct {
+		name string
+		// podCIDRs is the pod CIDRs of the nodes, the default CIDR is used if it is empty
+		podCIDRs []string
+		// existingNode is the node of the pod that got its IPs before the controller started
+		existingNode string
+		// existing is the status of the pod that got its IPs before the controller started
+		existing corev1.PodStatus
+		// want is the IPs that a new pod is expected to get while the existing pod is there
+		want []corev1.PodIP
+		// wantRecycled is the IPs that are expected to be reused after the existing pod is deleted
+		wantRecycled []string
+	}{
+		{
+			name:         "pod IP in the default CIDR",
+			existingNode: node,
+			existing: corev1.PodStatus{
+				Phase: corev1.PodRunning,
+				PodIP: "10.100.0.1",
+			},
+			want:         []corev1.PodIP{{IP: "10.100.0.2"}},
+			wantRecycled: []string{"10.100.0.1"},
+		},
+		{
+			name:         "pod IPs in the CIDRs of the node",
+			podCIDRs:     []string{secondPodCIDR, "fd00::/64"},
+			existingNode: node,
+			existing: corev1.PodStatus{
+				Phase: corev1.PodRunning,
+				PodIP: "172.100.0.1",
+				PodIPs: []corev1.PodIP{
+					{IP: "172.100.0.1"},
+					{IP: "fd00:0:0:0:0:0:0:1"},
+				},
+			},
+			want:         []corev1.PodIP{{IP: "172.100.0.2"}, {IP: "fd00::2"}},
+			wantRecycled: []string{"172.100.0.1", "fd00::1"},
+		},
+		{
+			name:         "pod IP of a pod on a read only node",
+			existingNode: readOnlyNode,
+			existing: corev1.PodStatus{
+				Phase: corev1.PodRunning,
+				PodIP: "10.100.0.1",
+			},
+			want:         []corev1.PodIP{{IP: "10.100.0.2"}},
+			wantRecycled: []string{"10.100.0.1"},
+		},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			ctx := t.Context()
+
+			existing := &corev1.Pod{
+				Name:      "existing",
+				Namespace: "default",
+				Spec: corev1.PodSpec{
+					NodeName: tt.existingNode,
+				},
+				Status: tt.existing,
+			}
+			pending := &corev1.Pod{
+				Name:      "pending",
+				Namespace: "default",
+				Spec: corev1.PodSpec{
+					NodeName: node,
+				},
+				Status: corev1.PodStatus{
+					Phase: corev1.PodPending,
+				},
+			}
+			clientset := fake.NewClientset(
+				&corev1.Node{
+					Name: node,
+					Spec: corev1.NodeSpec{
+						PodCIDRs: tt.podCIDRs,
+					},
+				},
+				&corev1.Node{
+					Name: readOnlyNode,
+					Spec: corev1.NodeSpec{
+						PodCIDRs: tt.podCIDRs,
+					},
+				},
+				existing,
+				pending,
+			)
+
+			nodesInformer := informer.NewInformer[*corev1.Node, *corev1.NodeList](clientset.CoreV1().Nodes())
+			nodeCache, err := nodesInformer.WatchWithCache(ctx, informer.Option{}, nil)
+			if err != nil {
+				t.Fatal(fmt.Errorf("failed to watch nodes: %w", err))
+			}
+			eventually(t, "node cache to sync", func() bool {
+				_, ok0 := nodeCache.Get(node)
+				_, ok1 := nodeCache.Get(readOnlyNode)
+				return ok0 && ok1
+			})
+
+			podReady, err := config.UnmarshalWithType[*internalversion.Stage](podfast.DefaultPodReady)
+			if err != nil {
+				t.Fatal(err)
+			}
+			lc, err := lifecycle.NewLifecycle([]*internalversion.Stage{podReady})
+			if err != nil {
+				t.Fatal(err)
+			}
+			pods, err := NewPodController(PodControllerConfig{
+				TypedClient:     clientset,
+				NodeCacheGetter: nodeCache,
+				NodeIP:          defaultNodeIP,
+				CIDR:            defaultPodCIDR,
+				Lifecycle:       resources.NewStaticGetter(lc),
+				NodeGetFunc: func(string) (*NodeInfo, bool) {
+					return &NodeInfo{}, true
+				},
+				ReadOnlyFunc: func(nodeName string) bool {
+					return nodeName == readOnlyNode
+				},
+				PlayStageParallelism: 1,
+			})
+			if err != nil {
+				t.Fatal(fmt.Errorf("new pods controller error: %w", err))
+			}
+
+			podsCh := make(chan informer.Event[*corev1.Pod])
+			err = pods.Start(ctx, podsCh)
+			if err != nil {
+				t.Fatal(fmt.Errorf("start pods controller error: %w", err))
+			}
+
+			// The existing pod does not match any stage, it is only seen by the watch.
+			podsCh <- informer.Event[*corev1.Pod]{Type: informer.Sync, Object: existing}
+			podsCh <- informer.Event[*corev1.Pod]{Type: informer.Sync, Object: pending}
+
+			var got *corev1.Pod
+			eventually(t, "the pending pod to be running", func() bool {
+				got, err = clientset.CoreV1().Pods(pending.Namespace).Get(ctx, pending.Name, metav1.GetOptions{})
+				return err == nil && got.Status.Phase == corev1.PodRunning
+			})
+			if !reflect.DeepEqual(got.Status.PodIPs, tt.want) {
+				t.Fatalf("want pod %s podIPs=%v, got %v", got.Name, tt.want, got.Status.PodIPs)
+			}
+
+			podsCh <- informer.Event[*corev1.Pod]{Type: informer.Deleted, Object: existing}
+			// The channel is not buffered, the deletion has been handled once the next event is received.
+			podsCh <- informer.Event[*corev1.Pod]{Type: informer.Sync, Object: got}
+
+			recycled, err := pods.funcPodIPsWith(node, false, "", "", "")
+			if err != nil {
+				t.Fatal(err)
+			}
+			if !reflect.DeepEqual(recycled, tt.wantRecycled) {
+				t.Fatalf("want the IPs of the deleted pod %v to be reused, got %v", tt.wantRecycled, recycled)
+			}
+		})
 	}
 }
