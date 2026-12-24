@@ -42,8 +42,6 @@ import (
 	"sigs.k8s.io/kwok/pkg/utils/gotpl"
 	"sigs.k8s.io/kwok/pkg/utils/informer"
 	"sigs.k8s.io/kwok/pkg/utils/lifecycle"
-	utilsmaps "sigs.k8s.io/kwok/pkg/utils/maps"
-	"sigs.k8s.io/kwok/pkg/utils/queue"
 	"sigs.k8s.io/kwok/pkg/utils/wait"
 )
 
@@ -61,9 +59,8 @@ type StageController struct {
 	preprocessChan                        chan informer.Event[*unstructured.Unstructured]
 	playStageParallelism                  uint
 	lifecycle                             resources.Getter[lifecycle.Lifecycle]
-	delayQueue                            queue.WeightDelayingQueue[resourceStageJob[*unstructured.Unstructured]]
+	jobs                                  *stageJobScheduler[*unstructured.Unstructured]
 	backoff                               wait.Backoff
-	delayQueueMapping                     utilsmaps.SyncMap[string, resourceStageJob[*unstructured.Unstructured]]
 	recorder                              record.EventRecorder
 }
 
@@ -112,7 +109,7 @@ func NewStageController(conf StageControllerConfig) (*StageController, error) {
 		gvr:                                   conf.GVR,
 		disregardStatusWithAnnotationSelector: disregardStatusWithAnnotationSelector,
 		disregardStatusWithLabelSelector:      disregardStatusWithLabelSelector,
-		delayQueue:                            queue.NewWeightDelayingQueue[resourceStageJob[*unstructured.Unstructured]](conf.Clock),
+		jobs:                                  newStageJobScheduler[*unstructured.Unstructured](conf.Clock),
 		backoff:                               defaultBackoff(),
 		lifecycle:                             conf.Lifecycle,
 		playStageParallelism:                  conf.PlayStageParallelism,
@@ -167,7 +164,14 @@ func (c *StageController) preprocessWorker(ctx context.Context) {
 		case event := <-c.preprocessChan:
 			resource := event.Object
 			if event.Type == informer.Deleted {
-				c.cancelJob(log.KObj(resource).String())
+				c.jobs.Cancel(log.KObj(resource).String())
+				continue
+			}
+			if event.Type != resultEvent && !c.jobs.Observe(log.KObj(resource).String(), resource.GetResourceVersion()) {
+				logger.Debug("Skip resource",
+					"reason", "a job of the same or a newer version waits or is played, or our last write is newer",
+					"resource", log.KObj(resource),
+				)
 				continue
 			}
 			err := c.preprocess(ctx, resource)
@@ -189,17 +193,6 @@ func (c *StageController) preprocess(ctx context.Context, resource *unstructured
 	logger = logger.With(
 		"resource", key,
 	)
-
-	resourceJob, ok := c.delayQueueMapping.Load(key)
-	if ok {
-		if resourceJob.Resource.GetResourceVersion() == resource.GetResourceVersion() {
-			logger.Debug("Skip resource",
-				"reason", "resource version not changed",
-				"stage", resourceJob.Stage.Name(),
-			)
-			return nil
-		}
-	}
 
 	event := &lifecycle.Event{
 		Labels:      resource.GetLabels(),
@@ -243,9 +236,7 @@ func (c *StageController) preprocess(ctx context.Context, resource *unstructured
 		StepIndex:  new(uint64),
 	}
 
-	// we add a normal(fresh) stage job with weight 0,
-	// resulting in that it will always be processed with high priority compared to those retry ones
-	c.addStageJob(ctx, item, delay, 0)
+	c.jobs.Offer(item, delay)
 	return nil
 }
 
@@ -254,12 +245,11 @@ func (c *StageController) playStageWorker(ctx context.Context) {
 	logger := log.FromContext(ctx)
 
 	for ctx.Err() == nil {
-		resource, ok := c.delayQueue.GetOrWaitWithDone(ctx.Done())
+		resource, ok := c.jobs.Take(ctx)
 		if !ok {
 			return
 		}
-		c.delayQueueMapping.Delete(resource.Key)
-		remainIndex, err := c.playStage(ctx, resource.Resource, resource.Stage, int(*resource.StepIndex))
+		wrote, remainIndex, err := c.playStage(ctx, resource.Resource, resource.Stage, int(*resource.StepIndex))
 		if err != nil {
 			logger.Error("failed to apply stage",
 				"err", err,
@@ -267,6 +257,7 @@ func (c *StageController) playStageWorker(ctx context.Context) {
 				"stage", resource.Stage.Name(),
 			)
 		}
+		var retryAfter *time.Duration
 		if remainIndex >= 0 {
 			atomic.StoreUint64(resource.StepIndex, uint64(remainIndex))
 
@@ -279,14 +270,16 @@ func (c *StageController) playStageWorker(ctx context.Context) {
 			// for failed jobs, we re-push them into the queue with a lower weight
 			// and a backoff period to avoid blocking normal tasks
 			retryDelay := backoffDelayByStep(retryCount, c.backoff)
-			c.addStageJob(ctx, resource, retryDelay, 1)
+			retryAfter = &retryDelay
 		}
+		c.jobs.Done(resource, wrote, retryAfter)
 	}
 }
 
-// playStage plays the stage.
-// The returned boolean indicates whether the applying action needs to be retried.
-func (c *StageController) playStage(ctx context.Context, resource *unstructured.Unstructured, stage *lifecycle.Stage, stepIndex int) (int, error) {
+// playStage plays the stage from the given step.
+// It returns the resource version of its last write, which is empty if it wrote nothing,
+// and the index of the step to retry from, which is negative if there is nothing to retry.
+func (c *StageController) playStage(ctx context.Context, resource *unstructured.Unstructured, stage *lifecycle.Stage, stepIndex int) (string, int, error) {
 	logger := log.FromContext(ctx)
 	logger = logger.With(
 		"resource", log.KObj(resource),
@@ -295,6 +288,7 @@ func (c *StageController) playStage(ctx context.Context, resource *unstructured.
 
 	var (
 		result *unstructured.Unstructured
+		wrote  string
 	)
 
 	remainIndex, err := stage.DoSteps(
@@ -334,6 +328,7 @@ func (c *StageController) playStage(ctx context.Context, resource *unstructured.
 				if err != nil {
 					return fmt.Errorf("failed to patch resource %s: %w", resource.GetName(), err)
 				}
+				wrote = result.GetResourceVersion()
 			}
 			return nil
 		},
@@ -347,18 +342,18 @@ func (c *StageController) playStage(ctx context.Context, resource *unstructured.
 	)
 	if err != nil {
 		if shouldRetry(err) {
-			return remainIndex, err
+			return wrote, remainIndex, err
 		}
-		return -1, err
+		return wrote, -1, err
 	}
 
 	if result != nil && stage.ImmediateNextStage() {
 		logger.Debug("Re-push to preprocessChan",
 			"reason", "immediateNextStage is true",
 		)
-		c.preprocessChan <- informer.Event[*unstructured.Unstructured]{Type: informer.Modified, Object: result}
+		c.preprocessChan <- informer.Event[*unstructured.Unstructured]{Type: resultEvent, Object: result}
 	}
-	return -1, nil
+	return wrote, -1, nil
 }
 
 // applyResource applies the resource
@@ -483,13 +478,11 @@ loop:
 				}
 
 			case informer.Deleted:
-				resource := event.Object
-				if c.need(resource) {
-					// Cancel the delay job after the events of the resource that came before this one
-					select {
-					case c.preprocessChan <- event:
-					case <-ctx.Done():
-					}
+				// Cancel the delay job after the events of the resource that came before this one,
+				// also when the resource is disregarded, so that its state is freed
+				select {
+				case c.preprocessChan <- event:
+				case <-ctx.Done():
 				}
 			}
 		case <-ctx.Done():
@@ -497,24 +490,4 @@ loop:
 		}
 	}
 	logger.Info("Stop watch resources")
-}
-
-// addStageJob adds a stage to be applied into the underlying weight delay queue and the associated helper map
-func (c *StageController) addStageJob(ctx context.Context, job resourceStageJob[*unstructured.Unstructured], delay time.Duration, weight int) {
-	old, loaded := c.delayQueueMapping.Swap(job.Key, job)
-	if loaded {
-		if !c.delayQueue.Cancel(old) {
-			logger := log.FromContext(ctx)
-			logger.Debug("Failed to cancel stage",
-				"stage", job.Stage.Name(),
-			)
-		}
-	}
-	c.delayQueue.AddWeightAfter(job, weight, delay)
-}
-
-func (c *StageController) cancelJob(key string) {
-	if resourceJob, ok := c.delayQueueMapping.LoadAndDelete(key); ok {
-		c.delayQueue.Cancel(resourceJob)
-	}
 }
