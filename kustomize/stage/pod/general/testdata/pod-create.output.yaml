@@ -13,19 +13,19 @@ stages:
   - data:
       status:
         conditions:
-        - lastProbeTime: null
-          lastTransitionTime: <Now>
+        - lastTransitionTime: <Now>
+          status: "True"
+          type: PodReadyToStartContainers
+        - lastTransitionTime: <Now>
           status: "True"
           type: Initialized
-        - lastProbeTime: null
-          lastTransitionTime: <Now>
-          message: 'containers with unready status: [ container ]'
+        - lastTransitionTime: <Now>
+          message: 'containers with unready status: [container]'
           reason: ContainersNotReady
           status: "False"
           type: Ready
-        - lastProbeTime: null
-          lastTransitionTime: <Now>
-          message: 'containers with unready status: [ container ]'
+        - lastTransitionTime: <Now>
+          message: 'containers with unready status: [container]'
           reason: ContainersNotReady
           status: "False"
           type: ContainersReady
@@ -38,9 +38,12 @@ stages:
           state:
             waiting:
               reason: ContainerCreating
-        hostIP: <NodeIPWith("node")>
+        hostIP: <0 of NodeIPsWith("node")>
+        hostIPs:
+        - ip: <0 of NodeIPsWith("node")>
+        - ip: <1 of NodeIPsWith("node")>
         phase: Pending
-        podIP: <PodIPWith("node", false, "", "pod-create", "")>
+        startTime: <Now>
     kind: patch
     subresource: status
     type: application/merge-patch+json

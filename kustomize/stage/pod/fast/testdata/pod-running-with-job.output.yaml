@@ -5,6 +5,15 @@ stages:
 - next:
   - data:
       status:
+        conditions:
+        - lastTransitionTime: <Now>
+          reason: PodCompleted
+          status: "False"
+          type: Ready
+        - lastTransitionTime: <Now>
+          reason: PodCompleted
+          status: "False"
+          type: ContainersReady
         containerStatuses:
         - image: image
           name: container

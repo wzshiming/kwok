@@ -1,0 +1,23 @@
+apiGroup: v1
+kind: Pod
+name: pod-readiness-gates
+stages:
+- delay:
+  - 1000000000
+  - 5000000000
+  next:
+  - data:
+      status:
+        conditions:
+        - lastTransitionTime: <Now>
+          message: the status of pod readiness gate "example.com/a" is not "True",
+            but False, corresponding condition of pod readiness gate "example.com/b"
+            does not exist.
+          reason: ReadinessGatesNotReady
+          status: "False"
+          type: Ready
+    kind: patch
+    subresource: status
+    type: application/merge-patch+json
+  stage: pod-readiness-gates
+  weight: 1

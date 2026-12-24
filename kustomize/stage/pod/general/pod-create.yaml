@@ -10,7 +10,11 @@ spec:
     matchExpressions:
     - key: '.metadata.deletionTimestamp'
       operator: 'DoesNotExist'
-    - key: '.status.podIP'
+    - key: '.status.phase'
+      operator: 'In'
+      values:
+      - 'Pending'
+    - key: '.status.startTime'
       operator: 'DoesNotExist'
   weight: 1
   weightFrom:
@@ -29,65 +33,49 @@ spec:
       message: Created container
     statusTemplate: |
       {{ $now := Now }}
-
-      conditions:
-      {{ if .spec.initContainers }}
-      - lastProbeTime: null
-        lastTransitionTime: {{ $now | Quote }}
-        message: 'containers with incomplete status: [{{ range .spec.initContainers }} {{ .name }} {{ end }}]'
-        reason: ContainersNotInitialized
-        status: "False"
-        type: Initialized
-      {{ else }}
-      - lastProbeTime: null
-        lastTransitionTime: {{ $now | Quote }}
-        status: "True"
-        type: Initialized
-      {{ end }}
-      - lastProbeTime: null
-        lastTransitionTime: {{ $now | Quote }}
-        message: 'containers with unready status: [{{ range .spec.containers }} {{ .name }} {{ end }}]'
-        reason: ContainersNotReady
-        status: "False"
-        type: Ready
-      - lastProbeTime: null
-        lastTransitionTime: {{ $now | Quote }}
-        message: 'containers with unready status: [{{ range .spec.containers }} {{ .name }} {{ end }}]'
-        reason: ContainersNotReady
-        status: "False"
-        type: ContainersReady
-      {{ range .spec.readinessGates }}
-      - lastTransitionTime: {{ $now | Quote }}
-        status: "True"
-        type: {{ .conditionType | Quote }}
-      {{ end }}
-
-      {{ if .spec.initContainers }}
-      initContainerStatuses:
+      {{ $incomplete := list }}
+      {{ $unready := list }}
+      {{ $reason := "ContainerCreating" }}
       {{ range .spec.initContainers }}
-      - image: {{ .image | Quote }}
-        name: {{ .name | Quote }}
-        ready: false
-        restartCount: 0
-        started: false
-        state:
-          waiting:
-            reason: PodInitializing
+      {{ $reason = "PodInitializing" }}
+      {{ $incomplete = append $incomplete .name }}
+      {{ if eq .restartPolicy "Always" }}
+      {{ $unready = append $unready .name }}
       {{ end }}
-      containerStatuses:
+      {{ end }}
       {{ range .spec.containers }}
-      - image: {{ .image | Quote }}
-        name: {{ .name | Quote }}
-        ready: false
-        restartCount: 0
-        started: false
-        state:
-          waiting:
-            reason: PodInitializing
+      {{ $unready = append $unready .name }}
       {{ end }}
+      conditions:
+      - type: PodReadyToStartContainers
+        status: "True"
+        lastTransitionTime: {{ $now | Quote }}
+      {{ if $incomplete }}
+      - type: Initialized
+        status: "False"
+        lastTransitionTime: {{ $now | Quote }}
+        reason: ContainersNotInitialized
+        message: 'containers with incomplete status: {{ $incomplete }}'
       {{ else }}
-      containerStatuses:
-      {{ range .spec.containers }}
+      - type: Initialized
+        status: "True"
+        lastTransitionTime: {{ $now | Quote }}
+      {{ end }}
+      - type: Ready
+        status: "False"
+        lastTransitionTime: {{ $now | Quote }}
+        reason: ContainersNotReady
+        message: 'containers with unready status: {{ $unready }}'
+      - type: ContainersReady
+        status: "False"
+        lastTransitionTime: {{ $now | Quote }}
+        reason: ContainersNotReady
+        message: 'containers with unready status: {{ $unready }}'
+
+      {{ range $key, $containers := dict "initContainerStatuses" .spec.initContainers "containerStatuses" .spec.containers }}
+      {{ if $containers }}
+      {{ $key }}:
+      {{ range $containers }}
       - image: {{ .image | Quote }}
         name: {{ .name | Quote }}
         ready: false
@@ -95,10 +83,31 @@ spec:
         started: false
         state:
           waiting:
-            reason: ContainerCreating
+            reason: {{ $reason }}
+      {{ end }}
       {{ end }}
       {{ end }}
 
-      hostIP: {{ NodeIPWith .spec.nodeName | Quote }}
-      podIP: {{ PodIPWith .spec.nodeName ( or .spec.hostNetwork false ) ( or .metadata.uid "" ) ( or .metadata.name "" ) ( or .metadata.namespace "" ) | Quote }}
+      {{ with NodeIPsWith .spec.nodeName }}
+      hostIP: {{ index . 0 | Quote }}
+      hostIPs:
+      {{ range . }}
+      - ip: {{ . | Quote }}
+      {{ end }}
+      {{ end }}
+      {{ if .spec.hostNetwork }}
+      {{ if not .status.podIP }}
+      {{ with PodIPsWith .spec.nodeName ( or .spec.hostNetwork false ) ( or .metadata.uid "" ) ( or .metadata.name "" ) ( or .metadata.namespace "" ) }}
+      podIP: {{ index . 0 | Quote }}
+      podIPs:
+      {{ range . }}
+      - ip: {{ . | Quote }}
+      {{ end }}
+      {{ end }}
+      {{ end }}
+      {{ end }}
+      {{ with .metadata.generation }}
+      observedGeneration: {{ . }}
+      {{ end }}
       phase: Pending
+      startTime: {{ $now | Quote }}

@@ -21,12 +21,19 @@ spec:
   next:
     statusTemplate: |
       {{ `{{ $now := Now }}` }}
-      {{ `{{ $root := . }}` }}
+      conditions:
+      - lastTransitionTime: {{ `{{ $now | Quote }}` }}
+        reason: PodCompleted
+        status: "False"
+        type: Ready
+      - lastTransitionTime: {{ `{{ $now | Quote }}` }}
+        reason: PodCompleted
+        status: "False"
+        type: ContainersReady
       containerStatuses:
-      {{ `{{ range $index, $item := .spec.containers }}` }}
-      {{ `{{ $origin := index $root.status.containerStatuses $index }}` }}
-      - image: {{ `{{ $item.image | Quote }}` }}
-        name: {{ `{{ $item.name | Quote }}` }}
+      {{ `{{ range .spec.containers }}` }}
+      - image: {{ `{{ .image | Quote }}` }}
+        name: {{ `{{ .name | Quote }}` }}
         ready: false
         restartCount: 0
         started: false

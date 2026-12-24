@@ -68,8 +68,7 @@ The `next` field allows users to define the new status of the resource using the
 `statusTemplate` and `delete` are the two fundamental fields in `next` that respectively represent the two basic phases of resource lifecycle simulation: status update and resource deletion.
 `statusTemplate` provides a way to define resource status based on go template rendering. Please see
 [go template in `kwok`] for more detailed instructions.
-`delete: true` has higher priority than a non-empty `statusTemplate`, which means `kwok` will delete the resource
-rather than update its status if both are set.
+If both are set, `kwok` will update the status of the resource and then delete it.
 
 Apart from the two fundamental fields, there are two other fields in `next` that allow users to do
 some additional actions on a simulated resource before status update or deletion. `event` allows users to emit an associated

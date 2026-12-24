@@ -5,6 +5,40 @@ stages:
 - delay:
   - 0
   next:
+  - data:
+      status:
+        conditions:
+        - lastTransitionTime: <Now>
+          message: pod sandbox is not ready
+          reason: PodSandboxNotReady
+          status: "False"
+          type: PodReadyToStartContainers
+        - lastTransitionTime: <Now>
+          message: null
+          reason: PodFailed
+          status: "False"
+          type: Ready
+        - lastTransitionTime: <Now>
+          message: null
+          reason: PodFailed
+          status: "False"
+          type: ContainersReady
+        containerStatuses:
+        - image: image
+          name: container
+          ready: false
+          restartCount: 0
+          started: false
+          state:
+            terminated:
+              exitCode: 137
+              finishedAt: <Now>
+              reason: Error
+              startedAt: "2006-01-02T15:04:05Z"
+        phase: Failed
+    kind: patch
+    subresource: status
+    type: application/merge-patch+json
   - kind: delete
   stage: pod-delete
   weight: 1

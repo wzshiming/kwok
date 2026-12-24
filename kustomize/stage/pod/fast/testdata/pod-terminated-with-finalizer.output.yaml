@@ -1,0 +1,4 @@
+apiGroup: v1
+kind: Pod
+name: pod-terminated-with-finalizer
+stages: []

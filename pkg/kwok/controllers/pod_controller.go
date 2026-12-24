@@ -246,6 +246,8 @@ func (c *PodController) preprocess(ctx context.Context, pod *corev1.Pod) error {
 		return fmt.Errorf("stage match: %w", err)
 	}
 	if stage == nil {
+		// The pending job was matched against an outdated pod
+		c.cancelJob(key)
 		logger.Debug("Skip pod",
 			"reason", "not match any stages",
 		)

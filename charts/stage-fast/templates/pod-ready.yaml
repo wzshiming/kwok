@@ -14,10 +14,6 @@ spec:
       operator: 'In'
       values:
       - 'Pending'
-    - key: '.status.conditions.[] | select( .type == "Ready" ) | .status'
-      operator: 'NotIn'
-      values:
-      - 'True'
   next:
     statusTemplate: |
       {{ `{{ $now := Now }}` }}
@@ -44,13 +40,15 @@ spec:
         name: {{ `{{ .name | Quote }}` }}
         ready: true
         restartCount: 0
+        started: true
         state:
           running:
             startedAt: {{ `{{ $now | Quote }}` }}
       {{ `{{ end }}` }}
 
+      {{ `{{ with .spec.initContainers }}` }}
       initContainerStatuses:
-      {{ `{{ range .spec.initContainers }}` }}
+      {{ `{{ range . }}` }}
       - image: {{ `{{ .image | Quote }}` }}
         name: {{ `{{ .name | Quote }}` }}
         ready: true
@@ -68,6 +66,7 @@ spec:
             reason: Completed
             startedAt: {{ `{{ $now | Quote }}` }}
         {{ `{{ end }}` }}
+      {{ `{{ end }}` }}
       {{ `{{ end }}` }}
       {{ `{{ $hostIPs := NodeIPsWith .spec.nodeName }}` }}
       {{ `{{ with $hostIPs }}` }}

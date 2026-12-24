@@ -1,0 +1,16 @@
+apiGroup: v1
+kind: Pod
+name: pod-delete-terminated
+stages:
+- delay:
+  - 1000000000
+  next:
+  - data:
+      status:
+        phase: Succeeded
+    kind: patch
+    subresource: status
+    type: application/merge-patch+json
+  - kind: delete
+  stage: pod-delete
+  weight: 1

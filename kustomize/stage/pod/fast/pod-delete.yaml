@@ -10,5 +10,10 @@ spec:
     matchExpressions:
     - key: '.metadata.deletionTimestamp'
       operator: 'Exists'
+    # Already deleted by this stage, only the finalizers are left
+    - key: '.metadata.deletionGracePeriodSeconds | tostring'
+      operator: 'NotIn'
+      values:
+      - '0'
   next:
     delete: true

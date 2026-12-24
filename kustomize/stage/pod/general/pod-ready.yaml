@@ -18,8 +18,6 @@ spec:
       operator: 'In'
       values:
       - 'True'
-    - key: '.status.containerStatuses.[].state.running.startedAt'
-      operator: 'DoesNotExist'
   weight: 1
   weightFrom:
     expressionFrom: '.metadata.annotations["pod-ready.stage.kwok.x-k8s.io/weight"]'
@@ -31,28 +29,48 @@ spec:
     jitterDurationFrom:
       expressionFrom: '.metadata.annotations["pod-ready.stage.kwok.x-k8s.io/jitter-delay"]'
   next:
-    delete: false
+    event:
+      type: Normal
+      reason: Started
+      message: Started container
     statusTemplate: |
       {{ $now := Now }}
-      {{ $root := . }}
+      {{ $gates := dict }}
+      {{ range .status.conditions }}
+      {{ $_ := set $gates .type .status }}
+      {{ end }}
+      {{ $notReady := list }}
+      {{ range .spec.readinessGates }}
+      {{ $status := index $gates .conditionType }}
+      {{ if not $status }}
+      {{ $notReady = append $notReady ( printf "corresponding condition of pod readiness gate %q does not exist." .conditionType ) }}
+      {{ else if ne $status "True" }}
+      {{ $notReady = append $notReady ( printf "the status of pod readiness gate %q is not \"True\", but %s" .conditionType $status ) }}
+      {{ end }}
+      {{ end }}
       conditions:
-      - lastProbeTime: null
-        lastTransitionTime: {{ $now | Quote }}
-        message: ''
-        reason: ''
+      {{ if $notReady }}
+      - type: Ready
+        status: "False"
+        reason: ReadinessGatesNotReady
+        message: {{ join ", " $notReady | Quote }}
+      {{ else }}
+      - type: Ready
         status: "True"
-        type: Ready
-      - lastProbeTime: null
         lastTransitionTime: {{ $now | Quote }}
-        message: ''
-        reason: ''
+        reason: null
+        message: null
+      {{ end }}
+      - type: ContainersReady
         status: "True"
-        type: ContainersReady
+        lastTransitionTime: {{ $now | Quote }}
+        reason: null
+        message: null
+
       containerStatuses:
-      {{ range $index, $item := .spec.containers }}
-      {{ $origin := index $root.status.containerStatuses $index }}
-      - image: {{ $item.image | Quote }}
-        name: {{ $item.name | Quote }}
+      {{ range .spec.containers }}
+      - image: {{ .image | Quote }}
+        name: {{ .name | Quote }}
         ready: true
         restartCount: 0
         started: true
@@ -60,5 +78,14 @@ spec:
           running:
             startedAt: {{ $now | Quote }}
       {{ end }}
+
+      {{ if not .status.podIP }}
+      {{ with PodIPsWith .spec.nodeName ( or .spec.hostNetwork false ) ( or .metadata.uid "" ) ( or .metadata.name "" ) ( or .metadata.namespace "" ) }}
+      podIP: {{ index . 0 | Quote }}
+      podIPs:
+      {{ range . }}
+      - ip: {{ . | Quote }}
+      {{ end }}
+      {{ end }}
+      {{ end }}
       phase: Running
-      startTime: {{ $now | Quote }}
