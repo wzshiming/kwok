@@ -116,7 +116,7 @@ func TestOfferNewerReplacesWaiting(t *testing.T) {
 
 // A job that comes while another job of the object is played waits until that job ends.
 func TestTwoWorkersOneKey(t *testing.T) {
-	s, _ := newTestScheduler()
+	s, fc := newTestScheduler()
 	s.Offer(newTestJob("a", "1"), 0)
 	first := mustTake(t, s)
 
@@ -125,6 +125,7 @@ func TestTwoWorkersOneKey(t *testing.T) {
 	mustNotTake(t, s)
 
 	s.Done(first, "", nil)
+	step(t, fc, busyDelay)
 	got := mustTake(t, s)
 	if got != second {
 		t.Fatalf("got version %s, want 2", got.Resource.rv)
@@ -196,9 +197,9 @@ func TestWaitingOlderThanWriteIsDropped(t *testing.T) {
 	mustNotTake(t, s)
 }
 
-// The delay of a job that waits for another job of its object starts when that job ends, and it is a fresh job, so it
-// comes out before a retry that is due at the same time.
-func TestWaitingJobIsQueuedWithItsDelay(t *testing.T) {
+// The delay of a job runs while another job of its object is played. The job is a fresh one, so it comes out before a
+// retry that is due at the same time.
+func TestWaitingJobKeepsItsDelay(t *testing.T) {
 	s, fc := newTestScheduler()
 	s.Offer(newTestJob("a", "1"), 0)
 	first := mustTake(t, s)
@@ -209,9 +210,10 @@ func TestWaitingJobIsQueuedWithItsDelay(t *testing.T) {
 	retried := mustTake(t, s)
 	retryAfter := 10 * time.Second
 	s.Done(retried, "", &retryAfter)
-	s.Done(first, "", nil)
 
-	step(t, fc, 9*time.Second)
+	step(t, fc, 4*time.Second)
+	s.Done(first, "", nil)
+	step(t, fc, 5*time.Second)
 	mustNotTake(t, s)
 	step(t, fc, time.Second)
 	if got := mustTake(t, s); got != waiting {

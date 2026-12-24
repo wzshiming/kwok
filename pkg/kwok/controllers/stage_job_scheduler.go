@@ -41,9 +41,8 @@ type keyState[T resourceVersioned] struct {
 	watched string
 	// running is the job that a worker plays.
 	running *resourceStageJob[T]
-	// next is the job to play next. It is in the queue, or it goes there with its delay once running ends.
-	next  *resourceStageJob[T]
-	delay time.Duration
+	// next is the only job in the queue that is still valid. Take drops the others.
+	next *resourceStageJob[T]
 }
 
 // covers tells that an event of this version says nothing new: it is older than the newest version known,
@@ -63,6 +62,9 @@ const (
 	freshJobWeight = 0
 	retryJobWeight = 1
 )
+
+// busyDelay is the time after which a job is tried again that is due while another job of its object is played.
+const busyDelay = 10 * time.Millisecond
 
 // stageJobScheduler plays one job per object at a time and keeps only the job of the newest event to play next.
 // An event that is older than our own write is dropped, because that write already covers it.
@@ -114,13 +116,8 @@ func (s *stageJobScheduler[T]) Offer(job resourceStageJob[T], delay time.Duratio
 		return
 	}
 
-	if st.running == nil {
-		if st.next != nil {
-			s.queue.Cancel(*st.next)
-		}
-		s.queue.AddWeightAfter(job, freshJobWeight, delay)
-	}
-	st.version, st.next, st.delay = resourceVersion, &job, delay
+	st.version, st.next = resourceVersion, &job
+	s.queue.AddWeightAfter(job, freshJobWeight, delay)
 }
 
 // Take waits for the next job and marks it as the one played for its object.
@@ -133,8 +130,8 @@ func (s *stageJobScheduler[T]) Take(ctx context.Context) (resourceStageJob[T], b
 	}
 }
 
-// start marks a job that came out of the queue as played. It returns false if the job was replaced or canceled
-// after it became ready, when the queue cannot remove it any more.
+// start marks a job that came out of the queue as played. It returns false if the job is not valid any more,
+// or if another job of the object is still played.
 func (s *stageJobScheduler[T]) start(job resourceStageJob[T]) bool {
 	s.mut.Lock()
 	defer s.mut.Unlock()
@@ -143,12 +140,16 @@ func (s *stageJobScheduler[T]) start(job resourceStageJob[T]) bool {
 	if st == nil || st.next == nil || *st.next != job {
 		return false
 	}
+	if st.running != nil {
+		s.queue.AddWeightAfter(job, freshJobWeight, busyDelay)
+		return false
+	}
 	st.running, st.next = st.next, nil
 	return true
 }
 
 // Done ends a job that Take returned. wrote is the resource version of its last write, or empty.
-// The job that waits is queued, unless our write covers it. If none waits, the job is retried after retryAfter, if set.
+// Our write makes an older job that waits invalid. If none waits, the job is retried after retryAfter, if set.
 func (s *stageJobScheduler[T]) Done(job resourceStageJob[T], wrote string, retryAfter *time.Duration) {
 	s.mut.Lock()
 	defer s.mut.Unlock()
@@ -167,23 +168,17 @@ func (s *stageJobScheduler[T]) Done(job resourceStageJob[T], wrote string, retry
 		st.next = nil
 	}
 
-	if st.next != nil {
-		s.queue.AddWeightAfter(*st.next, freshJobWeight, st.delay)
-	} else if retryAfter != nil {
+	if st.next == nil && retryAfter != nil {
 		st.next = &job
 		s.queue.AddWeightAfter(job, retryJobWeight, *retryAfter)
 	}
 	s.forgetIdle(job.Key, st)
 }
 
-// Cancel forgets an object that is gone. A job that is still played ends without effect.
+// Cancel forgets an object that is gone. Its jobs are not valid any more, and one that is still played ends without effect.
 func (s *stageJobScheduler[T]) Cancel(key string) {
 	s.mut.Lock()
 	defer s.mut.Unlock()
-
-	if st := s.keys[key]; st != nil && st.next != nil {
-		s.queue.Cancel(*st.next)
-	}
 	delete(s.keys, key)
 }
 
