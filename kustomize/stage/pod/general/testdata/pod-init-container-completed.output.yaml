@@ -9,20 +9,11 @@ stages:
   - data:
       status:
         conditions:
-        - lastProbeTime: null
-          lastTransitionTime: <Now>
-          reason: ""
+        - lastTransitionTime: <Now>
+          message: null
+          reason: null
           status: "True"
           type: Initialized
-        containerStatuses:
-        - image: image
-          name: container
-          ready: false
-          restartCount: 0
-          started: false
-          state:
-            waiting:
-              reason: ContainerCreating
         initContainerStatuses:
         - image: init-image
           name: init-container
@@ -34,7 +25,7 @@ stages:
               exitCode: 0
               finishedAt: <Now>
               reason: Completed
-              startedAt: <Now>
+              startedAt: "2006-01-02T15:04:05Z"
     kind: patch
     subresource: status
     type: application/merge-patch+json

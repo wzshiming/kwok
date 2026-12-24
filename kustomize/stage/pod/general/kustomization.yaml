@@ -5,5 +5,6 @@ resources:
 - pod-init-container-running.yaml
 - pod-init-container-completed.yaml
 - pod-ready.yaml
+- pod-readiness-gates.yaml
 - pod-complete.yaml
 - pod-delete.yaml

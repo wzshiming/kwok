@@ -8,15 +8,28 @@ stages:
   next:
   - data:
       status:
+        conditions:
+        - message: 'containers with incomplete status: [init-container]'
+          reason: ContainersNotInitialized
+          status: "False"
+          type: Initialized
+        - message: 'containers with unready status: [container]'
+          type: Ready
+        - message: 'containers with unready status: [container]'
+          type: ContainersReady
         initContainerStatuses:
         - image: init-image
           name: init-container
-          ready: true
+          ready: false
           restartCount: 0
           started: true
           state:
             running:
               startedAt: <Now>
+        podIP: <0 of PodIPsWith("node", false, "", "pod-init-container-running", "")>
+        podIPs:
+        - ip: <0 of PodIPsWith("node", false, "", "pod-init-container-running", "")>
+        - ip: <1 of PodIPsWith("node", false, "", "pod-init-container-running", "")>
     kind: patch
     subresource: status
     type: application/merge-patch+json

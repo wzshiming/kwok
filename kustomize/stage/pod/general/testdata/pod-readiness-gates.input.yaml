@@ -1,0 +1,22 @@
+apiVersion: v1
+kind: Pod
+metadata:
+  name: pod-readiness-gates
+spec:
+  containers:
+  - name: container
+    image: image
+  nodeName: node
+  readinessGates:
+  - conditionType: example.com/a
+  - conditionType: example.com/b
+status:
+  conditions:
+  - status: "False"
+    type: example.com/a
+  - lastTransitionTime: "2006-01-02T15:04:05Z"
+    status: "True"
+    type: Ready
+  podIP: 10.0.0.2
+  phase: Running
+  startTime: "2006-01-02T15:04:05Z"

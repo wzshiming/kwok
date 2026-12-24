@@ -1,0 +1,45 @@
+apiGroup: v1
+kind: Pod
+name: pod-init-container-running-sidecar
+stages:
+- delay:
+  - 1000000000
+  - 5000000000
+  next:
+  - data:
+      status:
+        conditions:
+        - lastTransitionTime: <Now>
+          message: null
+          reason: null
+          status: "True"
+          type: Initialized
+        - message: 'containers with unready status: [container]'
+          type: Ready
+        - message: 'containers with unready status: [container]'
+          type: ContainersReady
+        initContainerStatuses:
+        - image: init-image
+          name: init-container
+          ready: true
+          restartCount: 0
+          started: false
+          state:
+            terminated:
+              exitCode: 0
+              finishedAt: "2006-01-02T15:04:05Z"
+              reason: Completed
+              startedAt: "2006-01-02T15:04:05Z"
+        - image: sidecar-image
+          name: sidecar
+          ready: true
+          restartCount: 0
+          started: true
+          state:
+            running:
+              startedAt: <Now>
+    kind: patch
+    subresource: status
+    type: application/merge-patch+json
+  stage: pod-init-container-running
+  weight: 1

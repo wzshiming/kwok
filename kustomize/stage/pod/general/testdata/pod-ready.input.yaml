@@ -37,3 +37,4 @@ status:
   hostIP: 10.0.0.1
   podIP: 10.0.0.2
   phase: Pending
+  startTime: "2006-01-02T15:04:05Z"

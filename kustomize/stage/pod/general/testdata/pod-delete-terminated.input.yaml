@@ -1,0 +1,12 @@
+apiVersion: v1
+kind: Pod
+metadata:
+  name: pod-delete-terminated
+  deletionTimestamp: "2006-01-02T15:05:05Z"
+spec:
+  containers:
+  - name: container
+    image: image
+  nodeName: node
+status:
+  phase: Succeeded

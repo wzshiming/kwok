@@ -20,6 +20,7 @@ stages:
           name: container
           ready: true
           restartCount: 0
+          started: true
           state:
             running:
               startedAt: <Now>
@@ -27,7 +28,6 @@ stages:
         hostIPs:
         - ip: <0 of NodeIPsWith("node")>
         - ip: <1 of NodeIPsWith("node")>
-        initContainerStatuses: null
         phase: Running
         podIP: <0 of PodIPsWith("node", false, "", "pod-pending", "")>
         podIPs:

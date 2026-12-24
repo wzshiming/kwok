@@ -14,7 +14,7 @@ spec:
       operator: 'In'
       values:
       - 'Pending'
-    - key: '.status.initContainerStatuses.[].state.running.startedAt'
+    - key: '.status.initContainerStatuses.[] | select( .state.running and ( .ready | not ) )'
       operator: 'Exists'
   weight: 1
   weightFrom:
@@ -29,36 +29,38 @@ spec:
   next:
     statusTemplate: |
       {{ $now := Now }}
-      {{ $root := . }}
-      conditions:
-      - lastProbeTime: null
-        lastTransitionTime: {{ $now | Quote }}
-        status: "True"
-        reason: ""
-        type: Initialized
+      {{ $incomplete := list }}
       initContainerStatuses:
-      {{ range $index, $item := .spec.initContainers }}
-      {{ $origin := index $root.status.initContainerStatuses $index }}
-      - image: {{ $item.image | Quote }}
-        name: {{ $item.name | Quote }}
+      {{ range .status.initContainerStatuses }}
+      {{ if and .state.running ( not .ready ) }}
+      - image: {{ .image | Quote }}
+        name: {{ .name | Quote }}
         ready: true
-        restartCount: 0
+        restartCount: {{ .restartCount }}
         started: false
         state:
           terminated:
             exitCode: 0
             finishedAt: {{ $now | Quote }}
             reason: Completed
-            startedAt: {{ $now | Quote }}
+            startedAt: {{ or .state.running.startedAt $now | Quote }}
+      {{ else }}
+      -{{ YAML . 1 }}
+      {{ if .state.waiting }}
+      {{ $incomplete = append $incomplete .name }}
       {{ end }}
-      containerStatuses:
-      {{ range .spec.containers }}
-      - image: {{ .image | Quote }}
-        name: {{ .name | Quote }}
-        ready: false
-        restartCount: 0
-        started: false
-        state:
-          waiting:
-            reason: ContainerCreating
+      {{ end }}
+      {{ end }}
+      conditions:
+      {{ if $incomplete }}
+      - type: Initialized
+        status: "False"
+        reason: ContainersNotInitialized
+        message: 'containers with incomplete status: {{ $incomplete }}'
+      {{ else }}
+      - type: Initialized
+        status: "True"
+        lastTransitionTime: {{ $now | Quote }}
+        reason: null
+        message: null
       {{ end }}

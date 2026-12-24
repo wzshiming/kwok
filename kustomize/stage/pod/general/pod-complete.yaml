@@ -14,10 +14,6 @@ spec:
       operator: 'In'
       values:
       - 'Running'
-    - key: '.status.conditions.[] | select( .type == "Ready" ) | .status'
-      operator: 'In'
-      values:
-      - 'True'
     - key: '.metadata.ownerReferences.[].kind'
       operator: 'In'
       values:
@@ -33,23 +29,49 @@ spec:
     jitterDurationFrom:
       expressionFrom: '.metadata.annotations["pod-complete.stage.kwok.x-k8s.io/jitter-delay"]'
   next:
-    delete: false
     statusTemplate: |
       {{ $now := Now }}
       {{ $root := . }}
-      containerStatuses:
-      {{ range $index, $item := .spec.containers }}
-      {{ $origin := index $root.status.containerStatuses $index }}
-      - image: {{ $item.image | Quote }}
-        name: {{ $item.name | Quote }}
-        ready: true
-        restartCount: 0
+      conditions:
+      - type: PodReadyToStartContainers
+        status: "False"
+        lastTransitionTime: {{ $now | Quote }}
+        reason: PodSandboxNotReady
+        message: pod sandbox is not ready
+      - type: Initialized
+        reason: PodCompleted
+      - type: Ready
+        status: "False"
+        lastTransitionTime: {{ $now | Quote }}
+        reason: PodCompleted
+        message: null
+      - type: ContainersReady
+        status: "False"
+        lastTransitionTime: {{ $now | Quote }}
+        reason: PodCompleted
+        message: null
+
+      {{ range $key := list "initContainerStatuses" "containerStatuses" }}
+      {{ with index $root.status $key }}
+      {{ $key }}:
+      {{ range . }}
+      {{ if .state.running }}
+      - image: {{ .image | Quote }}
+        name: {{ .name | Quote }}
+        ready: false
+        restartCount: {{ .restartCount }}
         started: false
         state:
           terminated:
             exitCode: 0
             finishedAt: {{ $now | Quote }}
             reason: Completed
-            startedAt: {{ $now | Quote }}
+            startedAt: {{ or .state.running.startedAt $now | Quote }}
+      {{ else }}
+      -{{ YAML . 1 }}
       {{ end }}
+      {{ end }}
+      {{ end }}
+      {{ end }}
+
       phase: Succeeded

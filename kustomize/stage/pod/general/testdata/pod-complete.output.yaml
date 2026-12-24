@@ -8,10 +8,28 @@ stages:
   next:
   - data:
       status:
+        conditions:
+        - lastTransitionTime: <Now>
+          message: pod sandbox is not ready
+          reason: PodSandboxNotReady
+          status: "False"
+          type: PodReadyToStartContainers
+        - reason: PodCompleted
+          type: Initialized
+        - lastTransitionTime: <Now>
+          message: null
+          reason: PodCompleted
+          status: "False"
+          type: Ready
+        - lastTransitionTime: <Now>
+          message: null
+          reason: PodCompleted
+          status: "False"
+          type: ContainersReady
         containerStatuses:
         - image: image
           name: container
-          ready: true
+          ready: false
           restartCount: 0
           started: false
           state:
@@ -19,7 +37,7 @@ stages:
               exitCode: 0
               finishedAt: <Now>
               reason: Completed
-              startedAt: <Now>
+              startedAt: "2006-01-02T15:04:05Z"
         phase: Succeeded
     kind: patch
     subresource: status

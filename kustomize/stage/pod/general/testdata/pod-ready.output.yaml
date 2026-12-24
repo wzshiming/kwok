@@ -6,19 +6,21 @@ stages:
   - 1000000000
   - 5000000000
   next:
+  - kind: event
+    message: Started container
+    reason: Started
+    type: Normal
   - data:
       status:
         conditions:
-        - lastProbeTime: null
-          lastTransitionTime: <Now>
-          message: ""
-          reason: ""
+        - lastTransitionTime: <Now>
+          message: null
+          reason: null
           status: "True"
           type: Ready
-        - lastProbeTime: null
-          lastTransitionTime: <Now>
-          message: ""
-          reason: ""
+        - lastTransitionTime: <Now>
+          message: null
+          reason: null
           status: "True"
           type: ContainersReady
         containerStatuses:
@@ -31,7 +33,6 @@ stages:
             running:
               startedAt: <Now>
         phase: Running
-        startTime: <Now>
     kind: patch
     subresource: status
     type: application/merge-patch+json

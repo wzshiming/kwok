@@ -10,8 +10,6 @@ spec:
     matchExpressions:
     - key: '.metadata.deletionTimestamp'
       operator: 'Exists'
-    - key: '.metadata.finalizers'
-      operator: 'DoesNotExist'
   weight: 1
   weightFrom:
     expressionFrom: '.metadata.annotations["pod-delete.stage.kwok.x-k8s.io/weight"]'
@@ -20,6 +18,59 @@ spec:
     durationFrom:
       expressionFrom: '.metadata.annotations["pod-delete.stage.kwok.x-k8s.io/delay"]'
     jitterDurationFrom:
-      expressionFrom: '.metadata.deletionTimestamp'
+      expressionFrom: 'select( .status.phase | IN( "Succeeded", "Failed" ) | not ) | .metadata.deletionTimestamp'
   next:
+    statusTemplate: |
+      {{ $now := Now }}
+      {{ $root := . }}
+      {{ if or ( eq .status.phase "Succeeded" ) ( eq .status.phase "Failed" ) }}
+      phase: {{ .status.phase }}
+      {{ else }}
+      conditions:
+      - type: PodReadyToStartContainers
+        status: "False"
+        lastTransitionTime: {{ $now | Quote }}
+        reason: PodSandboxNotReady
+        message: pod sandbox is not ready
+      {{ if ne .status.phase "Pending" }}
+      - type: Ready
+        status: "False"
+        lastTransitionTime: {{ $now | Quote }}
+        reason: PodFailed
+        message: null
+      - type: ContainersReady
+        status: "False"
+        lastTransitionTime: {{ $now | Quote }}
+        reason: PodFailed
+        message: null
+      {{ end }}
+
+      {{ range $key := list "initContainerStatuses" "containerStatuses" }}
+      {{ with index $root.status $key }}
+      {{ $key }}:
+      {{ range . }}
+      {{ if .state.running }}
+      - image: {{ .image | Quote }}
+        name: {{ .name | Quote }}
+        ready: false
+        restartCount: {{ .restartCount }}
+        started: false
+        state:
+          terminated:
+            exitCode: 137
+            finishedAt: {{ $now | Quote }}
+            reason: Error
+            startedAt: {{ or .state.running.startedAt $now | Quote }}
+      {{ else }}
+      -{{ YAML . 1 }}
+      {{ end }}
+      {{ end }}
+      {{ end }}
+      {{ end }}
+
+      {{ with .metadata.generation }}
+      observedGeneration: {{ . }}
+      {{ end }}
+      phase: Failed
+      {{ end }}
     delete: true
