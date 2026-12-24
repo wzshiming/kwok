@@ -167,8 +167,12 @@ func (c *StageController) preprocessWorker(ctx context.Context) {
 				c.jobs.Cancel(log.KObj(resource).String())
 				continue
 			}
-			if event.Type != resultEvent {
-				c.jobs.Watched(log.KObj(resource).String(), resource.GetResourceVersion())
+			if event.Type != resultEvent && !c.jobs.Observe(log.KObj(resource).String(), resource.GetResourceVersion()) {
+				logger.Debug("Skip resource",
+					"reason", "a job of the same or a newer version waits or is played, or our last write is newer",
+					"resource", log.KObj(resource),
+				)
+				continue
 			}
 			err := c.preprocess(ctx, resource)
 			if err != nil {
@@ -189,13 +193,6 @@ func (c *StageController) preprocess(ctx context.Context, resource *unstructured
 	logger = logger.With(
 		"resource", key,
 	)
-
-	if c.jobs.Seen(key, resource.GetResourceVersion()) {
-		logger.Debug("Skip resource",
-			"reason", "a job of the same or a newer resource version waits, or our last write is newer",
-		)
-		return nil
-	}
 
 	event := &lifecycle.Event{
 		Labels:      resource.GetLabels(),

@@ -265,8 +265,12 @@ func (c *NodeController) preprocessWorker(ctx context.Context) {
 				c.jobs.Cancel(node.Name)
 				continue
 			}
-			if event.Type != resultEvent {
-				c.jobs.Watched(node.Name, node.ResourceVersion)
+			if event.Type != resultEvent && !c.jobs.Observe(node.Name, node.ResourceVersion) {
+				logger.Debug("Skip node",
+					"reason", "a job of the same or a newer version waits or is played, or our last write is newer",
+					"node", node.Name,
+				)
+				continue
 			}
 			err := c.preprocess(ctx, node)
 			if err != nil {
@@ -287,13 +291,6 @@ func (c *NodeController) preprocess(ctx context.Context, node *corev1.Node) erro
 	logger = logger.With(
 		"node", key,
 	)
-
-	if c.jobs.Seen(key, node.ResourceVersion) {
-		logger.Debug("Skip node",
-			"reason", "a job of the same or a newer resource version waits, or our last write is newer",
-		)
-		return nil
-	}
 
 	lc := c.lifecycle.Get()
 

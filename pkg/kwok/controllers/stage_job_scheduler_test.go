@@ -114,7 +114,7 @@ func TestOfferNewerReplacesWaiting(t *testing.T) {
 	mustNotTake(t, s)
 }
 
-// A job that is due while another job of the object is played is parked, and it is played when that job ends.
+// A job that comes while another job of the object is played waits until that job ends.
 func TestTwoWorkersOneKey(t *testing.T) {
 	s, _ := newTestScheduler()
 	s.Offer(newTestJob("a", "1"), 0)
@@ -131,7 +131,7 @@ func TestTwoWorkersOneKey(t *testing.T) {
 	}
 }
 
-func TestParkedJobIsReplacedByNewer(t *testing.T) {
+func TestWaitingJobIsReplacedByNewer(t *testing.T) {
 	s, _ := newTestScheduler()
 	s.Offer(newTestJob("a", "1"), 0)
 	first := mustTake(t, s)
@@ -148,22 +148,7 @@ func TestParkedJobIsReplacedByNewer(t *testing.T) {
 	mustNotTake(t, s)
 }
 
-func TestParkedJobOlderThanWriteIsDropped(t *testing.T) {
-	s, _ := newTestScheduler()
-	s.Offer(newTestJob("a", "1"), 0)
-	first := mustTake(t, s)
-
-	s.Offer(newTestJob("a", "2"), 0)
-	mustNotTake(t, s)
-
-	s.Done(first, "3", nil)
-	if s.has("a") {
-		t.Fatal("the parked job of version 2 is kept, want it dropped")
-	}
-	mustNotTake(t, s)
-}
-
-func TestCancelForgetsParkedJob(t *testing.T) {
+func TestCancelForgetsWaitingJob(t *testing.T) {
 	s, _ := newTestScheduler()
 	s.Offer(newTestJob("a", "1"), 0)
 	first := mustTake(t, s)
@@ -211,30 +196,23 @@ func TestWaitingOlderThanWriteIsDropped(t *testing.T) {
 	mustNotTake(t, s)
 }
 
-// A job that is offered while another job of the object is played is in the queue from the start, so its delay runs
-// while it waits.
-func TestWaitingJobKeepsItsDelay(t *testing.T) {
+// The delay of a job that waits for another job of its object starts when that job ends, and it is a fresh job, so it
+// comes out before a retry that is due at the same time.
+func TestWaitingJobIsQueuedWithItsDelay(t *testing.T) {
 	s, fc := newTestScheduler()
 	s.Offer(newTestJob("a", "1"), 0)
 	first := mustTake(t, s)
 	waiting := newTestJob("a", "2")
 	s.Offer(waiting, 10*time.Second)
 
-	// the retry of another job that is due at the same time has the lower priority of a retry
 	s.Offer(newTestJob("b", "1"), 0)
 	retried := mustTake(t, s)
 	retryAfter := 10 * time.Second
 	s.Done(retried, "", &retryAfter)
-
-	fc.Step(4 * time.Second)
 	s.Done(first, "", nil)
-	mustNotTake(t, s)
 
-	step(t, fc, 5*time.Second)
+	step(t, fc, 9*time.Second)
 	mustNotTake(t, s)
-
-	// the job waited 4 seconds while the first one was played, so 6 seconds are left, and it is a fresh job: it comes
-	// out before the retry
 	step(t, fc, time.Second)
 	if got := mustTake(t, s); got != waiting {
 		t.Fatalf("got %s/%s, want the waiting job of key a first", got.Key, got.Resource.rv)
@@ -353,12 +331,10 @@ func TestStateIsFreedOnceTheWatchCatchesUp(t *testing.T) {
 			s.Offer(newTestJob("a", "1"), 0)
 			s.Done(mustTake(t, s), "3", nil)
 
-			s.Watched("a", "2")
-			if !s.Seen("a", "2") {
+			if s.Observe("a", "2") {
 				t.Fatal("the event of version 2 is not skipped, want it skipped: our write of version 3 covers it")
 			}
-			s.Watched("a", rv)
-			if s.Seen("a", rv) {
+			if !s.Observe("a", rv) {
 				t.Fatalf("the event of version %s is skipped, want it handled", rv)
 			}
 			if got := s.size(); got != 0 {
@@ -375,7 +351,7 @@ func TestEventOfOurWriteBeforeDoneFreesTheState(t *testing.T) {
 	first := mustTake(t, s)
 
 	// no Stage matches the event, so it is not offered
-	s.Watched("a", "3")
+	s.Observe("a", "3")
 	s.Done(first, "3", nil)
 	if got := s.size(); got != 0 {
 		t.Fatalf("size = %d, want 0: the event of the write was delivered already", got)
@@ -391,7 +367,7 @@ func TestLateEventAfterAJobThatWroteNothing(t *testing.T) {
 		s.Done(mustTake(t, s), "3", &backoff)
 		step(t, fc, backoff)
 		s.Done(mustTake(t, s), "", nil)
-		if !s.Seen("a", "2") {
+		if s.Observe("a", "2") {
 			t.Fatal("the late event of version 2 is not skipped after the retry")
 		}
 	})
@@ -402,10 +378,10 @@ func TestLateEventAfterAJobThatWroteNothing(t *testing.T) {
 		s.Offer(newTestJob("a", "3"), 0)
 		s.Done(first, "3", nil)
 		s.Done(mustTake(t, s), "", nil)
-		if !s.Seen("a", "2") {
+		if s.Observe("a", "2") {
 			t.Fatal("the late event of version 2 is not skipped after the job of our own result")
 		}
-		s.Watched("a", "3")
+		s.Observe("a", "3")
 		if got := s.size(); got != 0 {
 			t.Fatalf("size = %d after the watch caught up, want 0", got)
 		}
@@ -498,7 +474,7 @@ func TestOfferNotNewerThanRunningIsDropped(t *testing.T) {
 	mustNotTake(t, s)
 }
 
-func TestSeenMatchesOffer(t *testing.T) {
+func TestObserveMatchesOffer(t *testing.T) {
 	written := func(s *stageJobScheduler[*fakeObj]) func() {
 		s.Offer(newTestJob("a", "1"), 0)
 		s.Done(mustTake(t, s), "3", nil)
@@ -538,7 +514,7 @@ func TestSeenMatchesOffer(t *testing.T) {
 			s, _ := newTestScheduler()
 			finish := tt.setup(s)
 
-			got := s.Seen("a", tt.rv)
+			got := !s.Observe("a", tt.rv)
 			offered := newTestJob("a", tt.rv)
 			s.Offer(offered, 0)
 			finish()
@@ -553,10 +529,10 @@ func TestSeenMatchesOffer(t *testing.T) {
 			}
 
 			if got != tt.want {
-				t.Fatalf("Seen() = %v, want %v", got, tt.want)
+				t.Fatalf("skipped = %v, want %v", got, tt.want)
 			}
 			if played == got {
-				t.Fatalf("Seen() = %v but the offered job played = %v: Offer must drop exactly what Seen reports", got, played)
+				t.Fatalf("skipped = %v but the offered job played = %v: Offer must drop exactly what Observe reports", got, played)
 			}
 		})
 	}

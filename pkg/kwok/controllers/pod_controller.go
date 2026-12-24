@@ -199,8 +199,12 @@ func (c *PodController) preprocessWorker(ctx context.Context) {
 				c.jobs.Cancel(log.KObj(pod).String())
 				continue
 			}
-			if event.Type != resultEvent {
-				c.jobs.Watched(log.KObj(pod).String(), pod.ResourceVersion)
+			if event.Type != resultEvent && !c.jobs.Observe(log.KObj(pod).String(), pod.ResourceVersion) {
+				logger.Debug("Skip pod",
+					"reason", "a job of the same or a newer version waits or is played, or our last write is newer",
+					"pod", log.KObj(pod).String(),
+				)
+				continue
 			}
 			err := c.preprocess(ctx, pod)
 			if err != nil {
@@ -223,13 +227,6 @@ func (c *PodController) preprocess(ctx context.Context, pod *corev1.Pod) error {
 		"pod", key,
 		"node", pod.Spec.NodeName,
 	)
-
-	if c.jobs.Seen(key, pod.ResourceVersion) {
-		logger.Debug("Skip pod",
-			"reason", "a job of the same or a newer resource version waits, or our last write is newer",
-		)
-		return nil
-	}
 
 	event := &lifecycle.Event{
 		Labels:      pod.Labels,

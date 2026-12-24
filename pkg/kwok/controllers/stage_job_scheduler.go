@@ -35,34 +35,27 @@ type resourceVersioned interface {
 
 // keyState is the state of one object.
 type keyState[T resourceVersioned] struct {
-	// version is the newest version known of the object: the one of an event, or the one of our own write.
+	// version is the newest version known: the one of an event, or the one of our own write.
 	version string
-	// watched is the newest version that the watch delivered. While it is older than version, the events before our
-	// own write are still on their way.
+	// watched is the newest version that the watch delivered. It is behind version until the watch delivers our write.
 	watched string
-	// next is the job to play next. It is in the queue, unless it is parked.
-	next *resourceStageJob[T]
-	// parked tells that next came out of the queue while running was still played. Done puts it back.
-	parked bool
 	// running is the job that a worker plays.
 	running *resourceStageJob[T]
+	// next is the job to play next. It is in the queue, or it goes there with its delay once running ends.
+	next  *resourceStageJob[T]
+	delay time.Duration
 }
 
-// seen tells that an event of this version says nothing new: it is older than the newest version known,
-// or it is the version of the job that waits or of the one that is played.
-func (st *keyState[T]) seen(resourceVersion string) bool {
+// covers tells that an event of this version says nothing new: it is older than the newest version known,
+// or a job of the same version waits or is played.
+func (st *keyState[T]) covers(resourceVersion string) bool {
 	return older(resourceVersion, st.version) ||
 		st.next != nil && st.next.Resource.GetResourceVersion() == resourceVersion ||
 		st.running != nil && st.running.Resource.GetResourceVersion() == resourceVersion
 }
 
-// idle tells that nothing is left to remember: no job waits or is played, and the watch has caught up with our writes.
-func (st *keyState[T]) idle() bool {
-	return st.next == nil && st.running == nil && !older(st.watched, st.version)
-}
-
 // resultEvent is the type of the event that playStage sends itself with the result of its write, for a Stage with
-// immediateNextStage. It does not come from the watch, so older events of the watch can still follow it.
+// immediateNextStage. It does not come from the watch, so it is not passed to Observe.
 const resultEvent informer.EventType = "RESULT"
 
 // A fresh job has the highest priority (weight 0), so a retry, which has weight 1, never blocks a new job.
@@ -71,12 +64,8 @@ const (
 	retryJobWeight = 1
 )
 
-// stageJobScheduler keeps, for each object, the job to play next and the job that is played. It plays one job per
-// object at a time, and the job that waits is always the one of the newest event. An event that is older than our
-// own write is dropped, because that write already covers it.
-//
-// An object has a state only while a job of it waits or is played, or while the watch has not caught up with our
-// last write.
+// stageJobScheduler plays one job per object at a time and keeps only the job of the newest event to play next.
+// An event that is older than our own write is dropped, because that write already covers it.
 type stageJobScheduler[T resourceVersioned] struct {
 	queue queue.WeightDelayingQueue[resourceStageJob[T]]
 
@@ -91,33 +80,24 @@ func newStageJobScheduler[T resourceVersioned](clock queue.Clock) *stageJobSched
 	}
 }
 
-// Watched records the version of an event that the watch delivered, also when no Stage matches the event.
-func (s *stageJobScheduler[T]) Watched(key, resourceVersion string) {
+// Observe records an event of the watch and tells whether it says something new. If not, it can be skipped.
+func (s *stageJobScheduler[T]) Observe(key, resourceVersion string) bool {
 	s.mut.Lock()
 	defer s.mut.Unlock()
 
 	st := s.keys[key]
 	if st == nil {
-		return
+		return true
 	}
 	if !older(resourceVersion, st.watched) {
 		st.watched = resourceVersion
 	}
-	if !older(resourceVersion, st.version) {
-		st.version = resourceVersion
+	if st.covers(resourceVersion) {
+		return false
 	}
-	if st.idle() {
-		delete(s.keys, key)
-	}
-}
-
-// Seen tells that Offer would drop an event of this version. It changes nothing.
-func (s *stageJobScheduler[T]) Seen(key, resourceVersion string) bool {
-	s.mut.Lock()
-	defer s.mut.Unlock()
-
-	st := s.keys[key]
-	return st != nil && st.seen(resourceVersion)
+	st.version = resourceVersion
+	s.forgetIdle(key, st)
+	return true
 }
 
 // Offer makes the job of a new event the next job of its object, in place of the one that waits.
@@ -127,51 +107,48 @@ func (s *stageJobScheduler[T]) Offer(job resourceStageJob[T], delay time.Duratio
 
 	resourceVersion := job.Resource.GetResourceVersion()
 	st := s.keys[job.Key]
-	switch {
-	case st == nil:
+	if st == nil {
 		st = &keyState[T]{watched: resourceVersion}
 		s.keys[job.Key] = st
-	case st.seen(resourceVersion):
+	} else if st.covers(resourceVersion) {
 		return
 	}
-	st.version = resourceVersion
-	s.setNext(st, job, freshJobWeight, delay)
+
+	if st.running == nil {
+		if st.next != nil {
+			s.queue.Cancel(*st.next)
+		}
+		s.queue.AddWeightAfter(job, freshJobWeight, delay)
+	}
+	st.version, st.next, st.delay = resourceVersion, &job, delay
 }
 
-// Take waits for the next job that is due and marks it as the one played for its object.
-func (s *stageJobScheduler[T]) Take(ctx context.Context) (job resourceStageJob[T], ok bool) {
+// Take waits for the next job and marks it as the one played for its object.
+func (s *stageJobScheduler[T]) Take(ctx context.Context) (resourceStageJob[T], bool) {
 	for {
-		job, ok = s.queue.GetOrWaitWithDone(ctx.Done())
-		if !ok {
-			return job, false
-		}
-		if s.start(job) {
-			return job, true
+		job, ok := s.queue.GetOrWaitWithDone(ctx.Done())
+		if !ok || s.start(job) {
+			return job, ok
 		}
 	}
 }
 
-// start tells whether a job that came out of the queue is played now.
+// start marks a job that came out of the queue as played. It returns false if the job was replaced or canceled
+// after it became ready, when the queue cannot remove it any more.
 func (s *stageJobScheduler[T]) start(job resourceStageJob[T]) bool {
 	s.mut.Lock()
 	defer s.mut.Unlock()
 
 	st := s.keys[job.Key]
 	if st == nil || st.next == nil || *st.next != job {
-		// The job was replaced or canceled after it became ready, when the queue cannot remove it any more.
-		return false
-	}
-	if st.running != nil {
-		st.parked = true
 		return false
 	}
 	st.running, st.next = st.next, nil
 	return true
 }
 
-// Done ends a job that Take returned. wrote is the resource version of the last write of the job, or empty.
-// The job that waits is played next, unless our write already covers it. Only when no job waits is the job
-// queued again after retryAfter, if it is set.
+// Done ends a job that Take returned. wrote is the resource version of its last write, or empty.
+// The job that waits is queued, unless our write covers it. If none waits, the job is retried after retryAfter, if set.
 func (s *stageJobScheduler[T]) Done(job resourceStageJob[T], wrote string, retryAfter *time.Duration) {
 	s.mut.Lock()
 	defer s.mut.Unlock()
@@ -187,23 +164,16 @@ func (s *stageJobScheduler[T]) Done(job resourceStageJob[T], wrote string, retry
 		st.version = wrote
 	}
 	if st.next != nil && older(st.next.Resource.GetResourceVersion(), wrote) {
-		if !st.parked {
-			s.queue.Cancel(*st.next)
-		}
-		st.next, st.parked = nil, false
+		st.next = nil
 	}
 
-	switch {
-	case st.next != nil:
-		if st.parked {
-			st.parked = false
-			s.queue.AddWeightAfter(*st.next, freshJobWeight, 0)
-		}
-	case retryAfter != nil:
-		s.setNext(st, job, retryJobWeight, *retryAfter)
-	case st.idle():
-		delete(s.keys, job.Key)
+	if st.next != nil {
+		s.queue.AddWeightAfter(*st.next, freshJobWeight, st.delay)
+	} else if retryAfter != nil {
+		st.next = &job
+		s.queue.AddWeightAfter(job, retryJobWeight, *retryAfter)
 	}
+	s.forgetIdle(job.Key, st)
 }
 
 // Cancel forgets an object that is gone. A job that is still played ends without effect.
@@ -211,19 +181,18 @@ func (s *stageJobScheduler[T]) Cancel(key string) {
 	s.mut.Lock()
 	defer s.mut.Unlock()
 
-	if st := s.keys[key]; st != nil && st.next != nil && !st.parked {
+	if st := s.keys[key]; st != nil && st.next != nil {
 		s.queue.Cancel(*st.next)
 	}
 	delete(s.keys, key)
 }
 
-// setNext replaces the job that waits and puts the new one into the queue. The caller holds the mutex.
-func (s *stageJobScheduler[T]) setNext(st *keyState[T], job resourceStageJob[T], weight int, delay time.Duration) {
-	if st.next != nil && !st.parked {
-		s.queue.Cancel(*st.next)
+// forgetIdle frees the state of an object without a job, once the watch has delivered our last write.
+// The caller holds the mutex.
+func (s *stageJobScheduler[T]) forgetIdle(key string, st *keyState[T]) {
+	if st.next == nil && st.running == nil && !older(st.watched, st.version) {
+		delete(s.keys, key)
 	}
-	st.next, st.parked = &job, false
-	s.queue.AddWeightAfter(job, weight, delay)
 }
 
 // older tells that version a is older than b. Versions that cannot be compared, like an empty one, are not older.
