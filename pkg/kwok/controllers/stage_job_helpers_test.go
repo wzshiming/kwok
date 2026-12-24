@@ -166,21 +166,21 @@ func (s *stageJobScheduler[T]) size() int {
 	return len(s.keys)
 }
 
-// pendingOf tells whether an event waits while the job of the object is played.
-func (s *stageJobScheduler[T]) pendingOf(key string) bool {
+// waits tells whether a job waits while another job of the object is played.
+func (s *stageJobScheduler[T]) waits(key string) bool {
 	s.mut.Lock()
 	defer s.mut.Unlock()
 	st := s.keys[key]
-	return st != nil && st.pending != nil
+	return st != nil && st.running != nil && st.next != nil
 }
 
-// has tells whether the object has a queued, an active or a pending job.
+// has tells whether the object has a job that waits or is played.
 func (s *stageJobScheduler[T]) has(key string) bool {
 	s.mut.Lock()
 	defer s.mut.Unlock()
 
 	st := s.keys[key]
-	return st != nil && (st.queued != nil || st.active != nil || st.pending != nil)
+	return st != nil && (st.next != nil || st.running != nil)
 }
 
 // readyNode is a Node that the heartbeat Stage matches.

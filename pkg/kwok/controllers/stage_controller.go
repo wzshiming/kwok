@@ -167,6 +167,9 @@ func (c *StageController) preprocessWorker(ctx context.Context) {
 				c.jobs.Cancel(log.KObj(resource).String())
 				continue
 			}
+			if event.Type != resultEvent {
+				c.jobs.Watched(log.KObj(resource).String(), resource.GetResourceVersion())
+			}
 			err := c.preprocess(ctx, resource)
 			if err != nil {
 				logger.Error("Failed to preprocess resource",
@@ -187,7 +190,7 @@ func (c *StageController) preprocess(ctx context.Context, resource *unstructured
 		"resource", key,
 	)
 
-	if c.jobs.Superseded(key, resource.GetResourceVersion()) {
+	if c.jobs.Seen(key, resource.GetResourceVersion()) {
 		logger.Debug("Skip resource",
 			"reason", "a job of the same or a newer resource version waits, or our last write is newer",
 		)
@@ -245,11 +248,11 @@ func (c *StageController) playStageWorker(ctx context.Context) {
 	logger := log.FromContext(ctx)
 
 	for ctx.Err() == nil {
-		resource, lease, ok := c.jobs.Take(ctx)
+		resource, ok := c.jobs.Take(ctx)
 		if !ok {
 			return
 		}
-		remainIndex, err := c.playStage(ctx, lease, resource.Resource, resource.Stage, int(*resource.StepIndex))
+		wrote, remainIndex, err := c.playStage(ctx, resource.Resource, resource.Stage, int(*resource.StepIndex))
 		if err != nil {
 			logger.Error("failed to apply stage",
 				"err", err,
@@ -272,13 +275,14 @@ func (c *StageController) playStageWorker(ctx context.Context) {
 			retryDelay := backoffDelayByStep(retryCount, c.backoff)
 			retryAfter = &retryDelay
 		}
-		c.jobs.Done(lease, retryAfter)
+		c.jobs.Done(resource, wrote, retryAfter)
 	}
 }
 
-// playStage plays the stage.
-// The returned boolean indicates whether the applying action needs to be retried.
-func (c *StageController) playStage(ctx context.Context, lease jobLease, resource *unstructured.Unstructured, stage *lifecycle.Stage, stepIndex int) (int, error) {
+// playStage plays the stage from the given step.
+// It returns the resource version of its last write, which is empty if it wrote nothing,
+// and the index of the step to retry from, which is negative if there is nothing to retry.
+func (c *StageController) playStage(ctx context.Context, resource *unstructured.Unstructured, stage *lifecycle.Stage, stepIndex int) (string, int, error) {
 	logger := log.FromContext(ctx)
 	logger = logger.With(
 		"resource", log.KObj(resource),
@@ -287,6 +291,7 @@ func (c *StageController) playStage(ctx context.Context, lease jobLease, resourc
 
 	var (
 		result *unstructured.Unstructured
+		wrote  string
 	)
 
 	remainIndex, err := stage.DoSteps(
@@ -326,7 +331,7 @@ func (c *StageController) playStage(ctx context.Context, lease jobLease, resourc
 				if err != nil {
 					return fmt.Errorf("failed to patch resource %s: %w", resource.GetName(), err)
 				}
-				c.jobs.Wrote(lease, result.GetResourceVersion())
+				wrote = result.GetResourceVersion()
 			}
 			return nil
 		},
@@ -340,18 +345,18 @@ func (c *StageController) playStage(ctx context.Context, lease jobLease, resourc
 	)
 	if err != nil {
 		if shouldRetry(err) {
-			return remainIndex, err
+			return wrote, remainIndex, err
 		}
-		return -1, err
+		return wrote, -1, err
 	}
 
 	if result != nil && stage.ImmediateNextStage() {
 		logger.Debug("Re-push to preprocessChan",
 			"reason", "immediateNextStage is true",
 		)
-		c.preprocessChan <- informer.Event[*unstructured.Unstructured]{Type: informer.Modified, Object: result}
+		c.preprocessChan <- informer.Event[*unstructured.Unstructured]{Type: resultEvent, Object: result}
 	}
-	return -1, nil
+	return wrote, -1, nil
 }
 
 // applyResource applies the resource

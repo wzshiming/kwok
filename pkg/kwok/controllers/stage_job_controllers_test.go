@@ -540,9 +540,52 @@ func returnNewVersion(f *k8stesting.Fake, resource string, result func() runtime
 	})
 }
 
+// A Stage with immediateNextStage sends the result of its patch, version 3, to the preprocess worker itself. That does not mean
+// that the watch has delivered version 3, so the late event of version 2 must still be dropped.
+func TestPodControllerLateEventAfterImmediateNextStage(t *testing.T) {
+	g := newGate(t)
+	g.result = func(name string) runtime.Object {
+		pod := podObj(name, "3")
+		pod.Annotations = map[string]string{"done": "1"}
+		return pod
+	}
+	cs := fake.NewClientset()
+	g.patches(&cs.Fake, "pods")
+	stage := strings.Replace(markStage, "  next:\n", "  immediateNextStage: true\n  next:\n", 1)
+	pods := testPods(t, clocktesting.NewFakeClock(time.Now()), cs, stageLifecycle(t, stage, "Pod"), nil)
+	events := make(chan informer.Event[*corev1.Pod])
+	if err := pods.Start(t.Context(), events); err != nil {
+		t.Fatal(err)
+	}
+	send := func(typ informer.EventType, pod *corev1.Pod) {
+		t.Helper()
+		select {
+		case events <- informer.Event[*corev1.Pod]{Type: typ, Object: pod}:
+		case <-time.After(10 * time.Second):
+			t.Fatal("the event was not received")
+		}
+	}
+	barrier := func(name string) {
+		t.Helper()
+		send(informer.Added, podObj(name, "1"))
+		eventually(t, "the Stage of "+name, func() bool { return g.done(name) > 0 })
+	}
+
+	send(informer.Added, podObj("p", "1"))
+	eventually(t, "the first patch of p", func() bool { return g.called("p") > 0 })
+	g.release <- nil
+	barrier("m1")
+
+	send(informer.Modified, podObj("p", "2"))
+	barrier("m2")
+	if got := g.called("p"); got != 1 {
+		t.Fatalf("patches = %d, want 1: the late event of version 2 played the Stage again", got)
+	}
+}
+
 type playable[T any] interface {
 	preprocess(ctx context.Context, obj T) error
-	playStage(ctx context.Context, lease jobLease, obj T, stage *lifecycle.Stage, stepIndex int) (int, error)
+	playStage(ctx context.Context, obj T, stage *lifecycle.Stage, stepIndex int) (string, int, error)
 }
 
 // playChain plays the job of obj as a worker would, and preprocesses the result it sends while the job is played. That result
@@ -558,11 +601,11 @@ func playChain[T interface {
 	}
 	ctx, cancel := context.WithTimeout(t.Context(), 10*time.Second)
 	defer cancel()
-	job, lease, ok := jobs.Take(ctx)
+	job, ok := jobs.Take(ctx)
 	if !ok {
 		t.Fatal("the Stage did not match")
 	}
-	go func() { _, _ = c.playStage(t.Context(), lease, job.Resource, job.Stage, 0) }()
+	go func() { _, _, _ = c.playStage(t.Context(), job.Resource, job.Stage, 0) }()
 	select {
 	case event := <-events:
 		if err := c.preprocess(t.Context(), event.Object); err != nil {
@@ -571,7 +614,7 @@ func playChain[T interface {
 	case <-time.After(10 * time.Second):
 		t.Fatal("the job did not send its result")
 	}
-	jobs.Done(lease, nil)
+	jobs.Done(job, "", nil)
 	if !jobs.has(key) {
 		t.Error("the result of the job, which matches the Stage, did not schedule the next Stage")
 	}
@@ -643,8 +686,8 @@ func TestStageControllerStageMatchesItsResult(t *testing.T) {
 	playChain(t, stages, stages.jobs, stages.preprocessChan, obj, "default/p")
 }
 
-// After a patch the scheduler keeps the version of our write until the object is deleted. The Deleted event of an object that
-// the controller does not manage any more must free it too, or the state of every such object stays for ever.
+// After a patch the scheduler keeps the version of our write until the watch delivers it. If the object is deleted before that,
+// the Deleted event must free the state, also when the controller does not manage the object any more.
 func TestPodControllerDeleteOfUnmanagedPodFreesItsState(t *testing.T) {
 	cs := fake.NewClientset()
 	patched := make(chan struct{}, 1)
@@ -778,7 +821,7 @@ func TestPodControllerEchoOfPartialWriteStillRunsTheRemainingStep(t *testing.T) 
 	echo := podObj("p", "3")
 	echo.Annotations = map[string]string{"one": "1"}
 	events <- informer.Event[*corev1.Pod]{Type: informer.Modified, Object: echo}
-	eventually(t, "the echo to wait as the pending event", func() bool { return pods.jobs.pendingOf("default/p") })
+	eventually(t, "the echo to wait behind the job that is played", func() bool { return pods.jobs.waits("default/p") })
 
 	release()
 	eventually(t, "step two to be done after the echo", func() bool { return twosDone.Load() == 1 })

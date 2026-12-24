@@ -265,6 +265,9 @@ func (c *NodeController) preprocessWorker(ctx context.Context) {
 				c.jobs.Cancel(node.Name)
 				continue
 			}
+			if event.Type != resultEvent {
+				c.jobs.Watched(node.Name, node.ResourceVersion)
+			}
 			err := c.preprocess(ctx, node)
 			if err != nil {
 				logger.Error("Failed to preprocess node",
@@ -285,7 +288,7 @@ func (c *NodeController) preprocess(ctx context.Context, node *corev1.Node) erro
 		"node", key,
 	)
 
-	if c.jobs.Superseded(key, node.ResourceVersion) {
+	if c.jobs.Seen(key, node.ResourceVersion) {
 		logger.Debug("Skip node",
 			"reason", "a job of the same or a newer resource version waits, or our last write is newer",
 		)
@@ -342,11 +345,11 @@ func (c *NodeController) playStageWorker(ctx context.Context) {
 	logger := log.FromContext(ctx)
 
 	for ctx.Err() == nil {
-		node, lease, ok := c.jobs.Take(ctx)
+		node, ok := c.jobs.Take(ctx)
 		if !ok {
 			return
 		}
-		remainIndex, err := c.playStage(ctx, lease, node.Resource, node.Stage, int(*node.StepIndex))
+		wrote, remainIndex, err := c.playStage(ctx, node.Resource, node.Stage, int(*node.StepIndex))
 		if err != nil {
 			logger.Error("failed to apply stage",
 				"err", err,
@@ -369,13 +372,14 @@ func (c *NodeController) playStageWorker(ctx context.Context) {
 			retryDelay := backoffDelayByStep(retryCount, c.backoff)
 			retryAfter = &retryDelay
 		}
-		c.jobs.Done(lease, retryAfter)
+		c.jobs.Done(node, wrote, retryAfter)
 	}
 }
 
-// playStage plays the stage.
-// The returned boolean indicates whether the applying action needs to be retried.
-func (c *NodeController) playStage(ctx context.Context, lease jobLease, node *corev1.Node, stage *lifecycle.Stage, stepIndex int) (int, error) {
+// playStage plays the stage from the given step.
+// It returns the resource version of its last write, which is empty if it wrote nothing,
+// and the index of the step to retry from, which is negative if there is nothing to retry.
+func (c *NodeController) playStage(ctx context.Context, node *corev1.Node, stage *lifecycle.Stage, stepIndex int) (string, int, error) {
 	logger := log.FromContext(ctx)
 	logger = logger.With(
 		"node", node.Name,
@@ -384,6 +388,7 @@ func (c *NodeController) playStage(ctx context.Context, lease jobLease, node *co
 
 	var (
 		result *corev1.Node
+		wrote  string
 	)
 
 	remainIndex, err := stage.DoSteps(
@@ -421,7 +426,7 @@ func (c *NodeController) playStage(ctx context.Context, lease jobLease, node *co
 				if err != nil {
 					return fmt.Errorf("failed to patch node %s: %w", node.Name, err)
 				}
-				c.jobs.Wrote(lease, result.ResourceVersion)
+				wrote = result.ResourceVersion
 			}
 			return nil
 		},
@@ -435,18 +440,18 @@ func (c *NodeController) playStage(ctx context.Context, lease jobLease, node *co
 	)
 	if err != nil {
 		if shouldRetry(err) {
-			return remainIndex, err
+			return wrote, remainIndex, err
 		}
-		return -1, err
+		return wrote, -1, err
 	}
 
 	if result != nil && stage.ImmediateNextStage() {
 		logger.Debug("Re-push to preprocessChan",
 			"reason", "immediateNextStage is true",
 		)
-		c.preprocessChan <- informer.Event[*corev1.Node]{Type: informer.Modified, Object: result}
+		c.preprocessChan <- informer.Event[*corev1.Node]{Type: resultEvent, Object: result}
 	}
-	return -1, nil
+	return wrote, -1, nil
 }
 
 func (c *NodeController) readOnly(nodeName string) bool {
